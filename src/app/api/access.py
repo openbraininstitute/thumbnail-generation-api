@@ -27,11 +27,23 @@ class AccessGate:
             await self.app(scope, receive, send)
             return
 
+        answered = False
+
         async def yes_or_no(message: Message) -> None:
+            nonlocal answered
             # One "no" for every refusal: auth_request fails on any other status.
-            if message["type"] == "http.response.start" and message["status"] != ALLOWED:
-                message = {**message, "status": REFUSED}
+            if message["type"] == "http.response.start":
+                answered = True
+                if message["status"] != ALLOWED:
+                    message = {**message, "status": REFUSED}
             await send(message)
 
         path = scope["path"].removeprefix(PREFIX)
-        await self.app({**scope, "path": path, CHECK: True}, receive, yes_or_no)
+        try:
+            await self.app({**scope, "path": path, CHECK: True}, receive, yes_or_no)
+        except Exception:
+            # A crash is a "no" too, else RequestLog's 500 reaches nginx. Raised again for the log.
+            if not answered:
+                await yes_or_no({"type": "http.response.start", "status": REFUSED, "headers": []})
+                await yes_or_no({"type": "http.response.body", "body": b""})
+            raise

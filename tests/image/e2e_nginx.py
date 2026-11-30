@@ -161,7 +161,7 @@ def main() -> int:
             except OSError:
                 pass
             time.sleep(0.5)
-        run(port)
+        run(port, name)
         lines = docker_logs(name).stdout
         nginx_lines = [
             json.loads(line) for line in lines.splitlines() if '"logger":"nginx"' in line
@@ -238,7 +238,7 @@ def cors_checks(port: int, preview: str) -> None:
     )
 
 
-def run(port: int) -> None:
+def run(port: int, name: str) -> None:
     query = f"entity_id={ENTITY}&asset_id={ASSET}&dpi=100&format=webp"
     preview = f"{BASE}/core/cell-morphology/preview?{query}"
     status, headers, _ = get(port, f"{BASE}/health")
@@ -355,6 +355,7 @@ def run(port: int) -> None:
     )
 
     access_checks(port, preview, first)
+    app_down_check(port, name, preview)
 
 
 def access_checks(port: int, preview: str, image: bytes) -> None:
@@ -414,6 +415,33 @@ def access_checks(port: int, preview: str, image: bytes) -> None:
         times.append((time.perf_counter() - started) * 1000)
     # Not a check: a local fake entitycore, a real one is slower.
     print(f"info hit with its access check: median {statistics.median(times):.1f} ms (100 hits)")
+
+
+def app_down_check(port: int, name: str, preview: str) -> None:
+    """The app is down: no check, so no image, but a clean, readable 503."""
+    supervisorctl = [
+        "docker",
+        "exec",
+        name,
+        "supervisorctl",
+        "-c",
+        "/etc/supervisor/supervisord.conf",
+    ]
+    subprocess.run([*supervisorctl, "stop", "app"], check=True, capture_output=True)
+    try:
+        status, headers, body = get(port, preview, Authorization=MEMBER, Origin=ALLOWED_ORIGIN)
+    finally:
+        subprocess.run([*supervisorctl, "start", "app"], check=True, capture_output=True)
+    check(
+        "app down: 503 problem with CORS and Retry-After, not nginx's HTML 500",
+        status == 503
+        and headers.get("content-type") == "application/problem+json"
+        and json.loads(body)["status"] == 503
+        and headers.get("access-control-allow-origin") == ALLOWED_ORIGIN
+        and "retry-after" in headers
+        and "x-cache" not in headers,
+        (status, headers, body[:120]),
+    )
 
 
 if __name__ == "__main__":

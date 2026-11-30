@@ -51,6 +51,8 @@ and headers: no download, no drawing ([src/app/api/access.py](src/app/api/access
 - Allowed: nginx serves its stored image, or has it drawn and stores it.
 - Refused, no token, or entitycore down: nothing comes from the cache; the app answers the error
   (401, 404, 503).
+- The check itself fails (the app is down or too slow): no image either (fail closed). nginx
+  answers a 503 problem with CORS and `Retry-After`, not its own HTML page.
 
 The check is not cached here: entitycore already keeps a user's Keycloak groups for 5 minutes.
 

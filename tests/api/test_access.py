@@ -75,3 +75,16 @@ async def test_the_gate_follows_the_base_path_and_every_route(fake: FakeEntityCo
     assert gate.status_code == 204
     assert gate.headers["etag"].startswith('"')
     assert unknown.status_code == 403
+
+
+async def test_a_crash_during_the_check_is_403_too(fake: FakeEntityCore) -> None:
+    entity, asset = fake.add(EntityRoute.CellMorphology, SWC)
+
+    async def crash(*_: object) -> None:
+        raise RuntimeError("odd AssetRead")  # a bug, not a DomainError
+
+    fake.asset = crash  # ty: ignore[invalid-assignment]
+    params = {"entity_id": str(entity), "asset_id": str(asset)}
+    async with client(fake) as http:
+        gate = await http.get(PREFIX + MORPHOLOGY, params=params, headers=bearer())
+    assert gate.status_code == 403  # nginx then lets the route answer the real error

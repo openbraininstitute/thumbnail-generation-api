@@ -23,7 +23,9 @@ Re-architecture. Same URLs, parameters, operation ids and images.
   config stop the start. `X-Content-Type-Options: nosniff` everywhere.
 - Every preview request is checked with entitycore, a cache hit too: nginx asks the app first
   (`auth_request`), and a caller who may not read the entity never gets a stored image. The old
-  cache sent a stored image to any request with a bearer token.
+  cache sent a stored image to any request with a bearer token. A crash in the check is a refusal
+  too, and when the check cannot run (the app is down), nginx answers a readable 503, not an HTML
+  500.
 
 ### Fixed
 
