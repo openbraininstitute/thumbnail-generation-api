@@ -90,8 +90,9 @@ keeps a user's Keycloak groups for 5 minutes.
   `Cache-Control: private, max-age=86400, stale-while-revalidate=2592000`. The browser reuses
   the image for a day without asking. For 30 more days, it shows the image at once and
   revalidates in the background. The answer is an empty 304 when the image is unchanged. A
-  replaced file or a new model trace shows after a day and one more view. No shared proxy stores
-  the image.
+  replaced file shows after a day and one more view. A model trace is
+  `Cache-Control: private, no-cache`: its URL has no asset id, so the browser asks on every view
+  and a new trace shows at once. No shared proxy stores the image.
 - **CORS.** nginx adds `Access-Control-Allow-Origin` per request. It uses the same allow-list as
   the app, `WHITELISTED_CORS_URLS` and `CORS_ORIGIN_REGEX`, so one cached image serves every
   origin.
@@ -154,6 +155,7 @@ drawing alone. `app`: the whole request in the app. The request log line carries
 | 422 | `ASSET_UNREADABLE` | not the SWC, NWB or JSON the renderer reads |
 | 500 | `INTERNAL` | a crash (the raw error is logged, never sent) |
 | 503 | `ENTITYCORE_UNAVAILABLE` | entitycore timeout, network error, 5xx or 429: try again later |
+| 503 | `SERVICE_UNAVAILABLE` | nginx: the app did not answer the access check, try again later |
 
 `ASSET_NOT_FOUND`, `CONTENT_EMPTY` and `VALIDATION_RESULT_NOT_FOUND` keep their old values. Only
 409 and 503 are worth retrying. Source: [src/app/domain/errors.py](src/app/domain/errors.py) and

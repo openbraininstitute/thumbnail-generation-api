@@ -10,12 +10,14 @@ All notable changes to this project will be documented in this file.
   `auth_request`, so a caller who may not read the entity never gets a stored image. In 0.7.0, any
   request with a bearer token got the stored image.
 - A crash in the check is a refusal. When the check cannot run because the app is down, nginx
-  answers a 503 problem that the browser can read, not an HTML 500.
+  answers a 503 problem with the code `SERVICE_UNAVAILABLE` that the browser can read, not an
+  HTML 500.
 
 ### Fixed
 
-- A new `thumbnail` validation result of a model trace shows at once, because the cache key
-  follows the file. 0.7.0 kept the old image in nginx for up to 1 hour.
+- A new `thumbnail` validation result of a model trace shows at once. The nginx cache key follows
+  the file, and a model trace is `Cache-Control: private, no-cache`, so the browser asks on every
+  view. 0.7.0 kept the old image for up to 1 hour in nginx and 1 more hour in the browser.
 
 ### Changed
 
@@ -26,7 +28,12 @@ All notable changes to this project will be documented in this file.
 - Browsers keep an image for a day without asking. For 30 more days, they show it at once and
   revalidate in the background. The header is
   `private, max-age=86400, stale-while-revalidate=2592000`. It was `private, max-age=3600`. A user
-  who loses access still sees the images in their browser for up to a day and one more view.
+  who loses access still sees the images in their browser for up to a day and one more view. A
+  model trace is the exception, see Fixed.
+
+### Added
+
+- The error code `SERVICE_UNAVAILABLE` (503).
 
 ## [0.7.0] - 10/11/2026
 

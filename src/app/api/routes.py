@@ -27,6 +27,8 @@ from app.domain.preview import (
 DAY = 86_400
 # The URL holds no version: a day fresh, then shown while revalidating (RFC 5861), not a month.
 CACHE_CONTROL = f"private, max-age={DAY}, stale-while-revalidate={30 * DAY}"
+# A model trace URL has no asset id, and a re-run adds a new trace: the browser asks every view.
+REVALIDATE = "private, no-cache"
 MAX_PIXELS_SIDE = 4096  # a simulation plot side; bounds what one request can make kaleido draw
 
 IMAGE = {  # the 200 answer: an image in the asked format (png by default)
@@ -89,11 +91,17 @@ Format = Annotated[ImageFormat, Query(alias="format")]
 Side = Annotated[int | None, Query(ge=1, le=MAX_PIXELS_SIDE)]
 
 
-async def answer(request: Request, previews: Previews, caller: Caller, plan: Plan) -> Response:
+async def answer(
+    request: Request,
+    previews: Previews,
+    caller: Caller,
+    plan: Plan,
+    cache_control: str = CACHE_CONTROL,
+) -> Response:
     """The image, or a 304 when the caller's copy is current (checked before any download)."""
     if request.scope.get(access.CHECK_SCOPE_KEY):
         return Response(status_code=access.ALLOWED, headers={"ETag": plan.etag})
-    headers = {"ETag": plan.etag, "Cache-Control": CACHE_CONTROL}
+    headers = {"ETag": plan.etag, "Cache-Control": cache_control}
     if is_current(request.headers.get("if-none-match"), plan.etag):
         return Response(status_code=304, headers=headers)
     content = await previews.draw(caller, plan)
@@ -167,7 +175,7 @@ async def get_model_trace_preview(
 ) -> Response:
     """The stored trace thumbnail of an e-model or me-model (its ``thumbnail`` validation)."""
     plan = await previews.plan_model_trace(caller, entity_id)
-    return await answer(request, previews, caller, plan)
+    return await answer(request, previews, caller, plan, REVALIDATE)
 
 
 # Last: its first path segment is a variable, so it would match the fixed paths above.

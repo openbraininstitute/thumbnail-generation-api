@@ -433,6 +433,7 @@ def app_down_check(port: int, name: str, preview: str) -> None:
         status == 503
         and headers.get("content-type") == "application/problem+json"
         and json.loads(body)["status"] == 503
+        and json.loads(body)["code"] == "SERVICE_UNAVAILABLE"
         and headers.get("access-control-allow-origin") == ALLOWED_ORIGIN
         and "retry-after" in headers
         and "x-cache" not in headers,

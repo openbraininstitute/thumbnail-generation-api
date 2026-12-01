@@ -1041,6 +1041,7 @@
           "PLOT_DATA_NOT_FOUND",
           "VALIDATION_RESULT_NOT_FOUND",
           "ENTITYCORE_UNAVAILABLE",
+          "SERVICE_UNAVAILABLE",
           "INTERNAL"
         ],
         "title": "ErrorCode",

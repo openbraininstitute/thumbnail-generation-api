@@ -29,6 +29,7 @@ STATUS: dict[ErrorCode, int] = {  # tests/api/test_openapi.py: every code has a 
     ErrorCode.PlotDataNotFound: 404,
     ErrorCode.ValidationResultNotFound: 404,
     ErrorCode.EntitycoreUnavailable: 503,
+    ErrorCode.ServiceUnavailable: 503,
     ErrorCode.Internal: 500,
 }
 
