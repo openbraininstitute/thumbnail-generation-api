@@ -11,16 +11,12 @@ ENV UV_LINK_MODE=copy \
     UV_PYTHON_DOWNLOADS=never \
     UV_PROJECT_ENVIRONMENT=/app/.venv
 WORKDIR /src
-# Dependencies first: rebuilt only when the lock changes.
+# Dependencies only; the project goes in later, in the final stage. Re-runs when uv.lock or
+# pyproject.toml changes (a ruff/pytest config edit too, ~9 s with a warm uv cache).
 RUN --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=uv.lock,target=uv.lock \
     --mount=type=bind,source=pyproject.toml,target=pyproject.toml \
     uv sync --locked --no-dev --no-install-project
-COPY pyproject.toml uv.lock README.md ./
-COPY src/ src/
-# The project itself.
-RUN --mount=type=cache,target=/root/.cache/uv \
-    uv sync --locked --no-dev --no-editable
 
 FROM ${PYTHON_IMAGE}
 # libexpat1: needed by kaleido's Chromium, missing from the slim base.
@@ -28,10 +24,25 @@ RUN apt-get update \
  && apt-get install -y --no-install-recommends nginx supervisor libexpat1 \
  && rm -rf /var/lib/apt/lists/* \
  && mkdir -p /var/cache/nginx  # the cache; a writable volume in ECS
+WORKDIR /app
+# Layer order: least often changed and biggest first, so a small edit makes only small layers new
+# (fewer bytes to build, push to ECR, and pull on each ECS deploy).
+# The dependency venv (~940 MB): new only when the installed deps change (uv.lock), not on a src/,
+# nginx or pyproject.toml config edit. BuildKit keys COPY on file content, not mtime, so a re-run
+# deps step with the same packages still reuses this layer (measured on a line-length edit).
+COPY --from=builder --chown=root:root /app/.venv /app/.venv
 COPY nginx/ /etc/nginx/
 COPY supervisord.conf /etc/supervisor/supervisord.conf
-WORKDIR /app
-COPY --from=builder --chown=root:root /app/.venv /app/.venv
+# The project alone, on top of the deps (already installed, uv skips them): a src/ edit makes only this
+# small layer new. Installed, not just copied, so importlib.metadata still finds the version (logs.py).
+RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
+    --mount=type=cache,target=/root/.cache/uv \
+    --mount=type=bind,source=pyproject.toml,target=/src/pyproject.toml \
+    --mount=type=bind,source=uv.lock,target=/src/uv.lock \
+    --mount=type=bind,source=README.md,target=/src/README.md \
+    --mount=type=bind,source=src,target=/src/src \
+    cd /src && UV_PROJECT_ENVIRONMENT=/app/.venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
+    uv sync --locked --no-dev --no-editable --compile-bytecode
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
