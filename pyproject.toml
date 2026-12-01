@@ -1,6 +1,6 @@
 [project]
 name = "thumbnail-generation-api"
-version = "0.7.0"
+version = "0.8.0"
 description = "Thumbnails of entitycore assets (morphologies, recordings, simulations) for the Open Brain Institute platform."
 authors = [{ name = "Open Brain Institute" }]
 readme = "README.md"

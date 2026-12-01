@@ -1,5 +1,4 @@
-"""``/_access``: the route up to its access check, then 204 or 403."""
-
+from typing import NoReturn
 from uuid import uuid4
 
 import pytest
@@ -33,19 +32,19 @@ async def test_a_reader_gets_204_and_the_images_etag_without_a_download(
         )
     assert gate.status_code == 204
     assert gate.content == b""
-    assert gate.headers["etag"] == image.headers["etag"]  # nginx's cache key
+    assert gate.headers["etag"] == image.headers["etag"]
     assert other.headers["etag"] != gate.headers["etag"]
-    assert fake.content_calls == 1  # the image's: the check downloads nothing
+    assert fake.content_calls == 1
 
 
 @pytest.mark.parametrize(
     ("headers", "params", "refusal"),
     [
-        (bearer(OUTSIDER), {}, None),  # entitycore: 404
-        ({}, {}, None),  # no token: 401
-        (bearer(), {"dpi": "5"}, None),  # bad input: 422
-        (bearer(), {}, ErrorCode.Unauthenticated),  # entitycore refused the token
-        (bearer(), {}, ErrorCode.EntitycoreUnavailable),  # 503: no answer is a "no"
+        pytest.param(bearer(OUTSIDER), {}, None, id="entitycore-404"),
+        pytest.param({}, {}, None, id="no-token-401"),
+        pytest.param(bearer(), {"dpi": "5"}, None, id="bad-input-422"),
+        pytest.param(bearer(), {}, ErrorCode.Unauthenticated, id="token-refused"),
+        pytest.param(bearer(), {}, ErrorCode.EntitycoreUnavailable, id="entitycore-down-503"),
     ],
 )
 async def test_everything_else_is_403(
@@ -77,14 +76,16 @@ async def test_the_gate_follows_the_base_path_and_every_route(fake: FakeEntityCo
     assert unknown.status_code == 403
 
 
-async def test_a_crash_during_the_check_is_403_too(fake: FakeEntityCore) -> None:
+async def test_a_crash_during_the_check_is_403_too(
+    fake: FakeEntityCore, monkeypatch: pytest.MonkeyPatch
+) -> None:
     entity, asset = fake.add(EntityRoute.CellMorphology, SWC)
 
-    async def crash(*_: object) -> None:
-        raise RuntimeError("odd AssetRead")  # a bug, not a DomainError
+    async def crash(*_: object) -> NoReturn:
+        raise RuntimeError("odd AssetRead")
 
-    fake.asset = crash  # ty: ignore[invalid-assignment]
+    monkeypatch.setattr(fake, "asset", crash)
     params = {"entity_id": str(entity), "asset_id": str(asset)}
     async with client(fake) as http:
         gate = await http.get(PREFIX + MORPHOLOGY, params=params, headers=bearer())
-    assert gate.status_code == 403  # nginx then lets the route answer the real error
+    assert gate.status_code == 403

@@ -14,7 +14,6 @@ from pydantic import Field
 from app.domain.types import Value
 
 RENDER_VERSION = "1"
-"""Bump when a renderer draws differently: every ETag changes, in browsers and in nginx."""
 
 
 class ImageFormat(StrEnum):

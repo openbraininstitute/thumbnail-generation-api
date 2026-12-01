@@ -86,9 +86,7 @@ class RequestLog:
                 path: str = scope["path"]  # never the query string
                 if status >= 500:  # noqa: PLR2004 - HTTP server error
                     emit = log.error
-                elif path.endswith(QUIET_SUFFIX) or (
-                    status == access.ALLOWED and path.startswith(access.PREFIX)
-                ):  # an allowed check: nginx logs its time ("gate")
+                elif path.endswith(QUIET_SUFFIX) or access.is_allowed_check(path, status):
                     emit = log.debug
                 else:
                     emit = log.info

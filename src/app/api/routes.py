@@ -1,9 +1,7 @@
 """The preview routes, ``/core/{entity}/preview``, called by core-web-app and neuroagent-ts.
 
 Do not rename functions, paths or parameters: neuroagent-ts names its generated types after the
-operation ids (``tests/api/test_openapi.py`` checks them). nginx checks access with the route
-first (``api/access.py``); a drawing runs only on a cache miss. Browsers keep an image an hour
-(``private``), then revalidate with the ETag.
+operation ids (``tests/api/test_openapi.py`` checks them).
 """
 
 from typing import Annotated, Literal
@@ -26,7 +24,9 @@ from app.domain.preview import (
     RenderSpec,
 )
 
-CACHE_CONTROL = "private, max-age=3600"
+DAY = 86_400
+# The URL holds no version: a day fresh, then shown while revalidating (RFC 5861), not a month.
+CACHE_CONTROL = f"private, max-age={DAY}, stale-while-revalidate={30 * DAY}"
 MAX_PIXELS_SIDE = 4096  # a simulation plot side; bounds what one request can make kaleido draw
 
 IMAGE = {  # the 200 answer: an image in the asked format (png by default)
@@ -90,11 +90,8 @@ Side = Annotated[int | None, Query(ge=1, le=MAX_PIXELS_SIDE)]
 
 
 async def answer(request: Request, previews: Previews, caller: Caller, plan: Plan) -> Response:
-    """The image, or a 304 when the caller's copy is current (checked before any download).
-
-    An access check gets 204 and the ETag: a ``plan`` means entitycore said yes.
-    """
-    if request.scope.get(access.CHECK):
+    """The image, or a 304 when the caller's copy is current (checked before any download)."""
+    if request.scope.get(access.CHECK_SCOPE_KEY):
         return Response(status_code=access.ALLOWED, headers={"ETag": plan.etag})
     headers = {"ETag": plan.etag, "Cache-Control": CACHE_CONTROL}
     if is_current(request.headers.get("if-none-match"), plan.etag):

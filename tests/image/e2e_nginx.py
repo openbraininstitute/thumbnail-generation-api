@@ -34,7 +34,7 @@ class Entitycore:
 
     metadata = 0
     downloads = 0
-    down = False  # True: every call is a 503
+    down = False
     digest = hashlib.sha256(SWC).hexdigest()
     lock = threading.Lock()
 
@@ -176,7 +176,7 @@ def main() -> int:
         hits = [line for line in nginx_lines if line["cache"] == "HIT"]
         check(
             "nginx logs the access check's time on every hit",
-            bool(hits) and all(float(line["gate"]) >= 0 for line in hits),
+            bool(hits) and all(float(line["access_rt"]) >= 0 for line in hits),
             hits[-1:],
         )
     finally:
@@ -268,7 +268,7 @@ def run(port: int, name: str) -> None:
     )
     check(
         "browser caching headers",
-        headers.get("cache-control") == "private, max-age=3600"
+        headers.get("cache-control") == "private, max-age=86400, stale-while-revalidate=2592000"
         and headers.get("etag", "").startswith('"'),
         headers,
     )
@@ -359,7 +359,6 @@ def run(port: int, name: str) -> None:
 
 
 def access_checks(port: int, preview: str, image: bytes) -> None:
-    """A cached image goes only to callers entitycore allows."""
     for who, token in (("an outsider", OUTSIDER), ("a made-up token", "Bearer junk")):
         status, headers, body = get(port, preview, Authorization=token, Origin=ALLOWED_ORIGIN)
         check(
@@ -380,7 +379,6 @@ def access_checks(port: int, preview: str, image: bytes) -> None:
         (status, RAW_HEADERS),
     )
 
-    # The old key read the first entity_id, the app the last: only the app reads it now.
     other = "00000000-0000-0000-0000-00000000e002"
     status, headers, _ = get(port, f"{preview}&entity_id={other}", Authorization=MEMBER)
     check(
@@ -413,12 +411,10 @@ def access_checks(port: int, preview: str, image: bytes) -> None:
         started = time.perf_counter()
         get(port, preview, Authorization=MEMBER)
         times.append((time.perf_counter() - started) * 1000)
-    # Not a check: a local fake entitycore, a real one is slower.
     print(f"info hit with its access check: median {statistics.median(times):.1f} ms (100 hits)")
 
 
 def app_down_check(port: int, name: str, preview: str) -> None:
-    """The app is down: no check, so no image, but a clean, readable 503."""
     supervisorctl = [
         "docker",
         "exec",

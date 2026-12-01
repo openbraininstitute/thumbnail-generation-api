@@ -1,17 +1,15 @@
-"""nginx's access check (``auth_request``), before a cached image is sent or stored.
-
-``/_access{path}?{query}`` runs the route of ``{path}`` as the caller, up to entitycore's answer:
-metadata only, no download, no drawing. 204 and the image's ``ETag``: allowed. 403: anything
-else; nginx then lets the route answer the real error.
-
-External authorization: entitycore decides, nginx enforces, no access rule here.
-"""
+"""nginx's access check (``auth_request``), before a cached image is sent or stored."""
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-PREFIX = "/_access"  # internal in nginx.conf: no client reaches it
-CHECK = "app.access_check"  # scope key: ``routes.answer`` stops after the check
-ALLOWED, REFUSED = 204, 403  # all auth_request reads
+PREFIX = "/_access"
+CHECK_SCOPE_KEY = "app.access_check"
+ALLOWED, REFUSED = 204, 403
+
+
+def is_allowed_check(path: str, status: int) -> bool:
+    """The answer of a check that said yes."""
+    return status == ALLOWED and path.startswith(PREFIX)
 
 
 class AccessGate:
@@ -40,9 +38,8 @@ class AccessGate:
 
         path = scope["path"].removeprefix(PREFIX)
         try:
-            await self.app({**scope, "path": path, CHECK: True}, receive, yes_or_no)
+            await self.app({**scope, "path": path, CHECK_SCOPE_KEY: True}, receive, yes_or_no)
         except Exception:
-            # A crash is a "no" too, else RequestLog's 500 reaches nginx. Raised again for the log.
             if not answered:
                 await yes_or_no({"type": "http.response.start", "status": REFUSED, "headers": []})
                 await yes_or_no({"type": "http.response.body", "body": b""})

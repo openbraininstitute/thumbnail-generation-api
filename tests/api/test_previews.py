@@ -42,7 +42,9 @@ async def test_morphology_preview_is_the_old_image(fake: FakeEntityCore) -> None
         )
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/webp"
-    assert response.headers["cache-control"] == "private, max-age=3600"
+    assert response.headers["cache-control"] == (
+        "private, max-age=86400, stale-while-revalidate=2592000"
+    )
     assert response.headers["etag"].startswith('"')
     assert same_pixels(response.content, (GOLDEN / "morphology_dpi100.webp").read_bytes())
 

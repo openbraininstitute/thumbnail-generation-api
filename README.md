@@ -40,36 +40,80 @@ Its CI (`autogen-types`) fails when the committed types differ from what staging
 
 ### Access
 
-Every preview request needs `Authorization: Bearer <token>`, and may send the `virtual-lab-id`
-and `project-id` headers. entitycore decides who may read an entity; this service holds no access
-rule of its own.
+Every preview request needs `Authorization: Bearer <token>`. It may also send the
+`virtual-lab-id` and `project-id` headers. entitycore decides who may read an entity. This service
+holds no access rule of its own.
 
-Every request is checked, a cache hit too. nginx first asks the app (`auth_request`, the external
-authorization pattern), which reads the asset's metadata from entitycore with the caller's token
-and headers: no download, no drawing ([src/app/api/access.py](src/app/api/access.py)).
+nginx checks every request, a cache hit too. It asks the app first with `auth_request`, the
+external authorization pattern. The app reads the asset's metadata from entitycore with the
+caller's token and headers. It downloads nothing and draws nothing. The code is in
+[src/app/api/access.py](src/app/api/access.py).
 
-- Allowed: nginx serves its stored image, or has it drawn and stores it.
-- Refused, no token, or entitycore down: nothing comes from the cache; the app answers the error
-  (401, 404, 503).
-- The check itself fails (the app is down or too slow): no image either (fail closed). nginx
-  answers a 503 problem with CORS and `Retry-After`, not its own HTML page.
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant N as nginx
+    participant A as App
+    participant E as entitycore
+    B->>N: GET preview, bearer token
+    N->>A: /_access, the same path and query
+    A->>E: the asset's metadata, as the caller
+    E-->>A: the asset, or a refusal
+    alt entitycore says yes
+        A-->>N: 204 and the ETag
+        N-->>B: the stored image (HIT), or the app draws it and nginx stores it (MISS)
+    else refused, no token, or entitycore down
+        A-->>N: 403
+        N->>A: the same request, never cached
+        A-->>N: the real error: 401, 404 or 503
+        N-->>B: that error
+    else the app is down or too slow
+        N-->>B: a 503 problem with CORS and Retry-After
+    end
+```
 
-The check is not cached here: entitycore already keeps a user's Keycloak groups for 5 minutes.
+When the check itself cannot run, no image goes out. The check fails closed.
+
+Nothing here caches the check. The browser cache below saves most repeat checks, and entitycore
+keeps a user's Keycloak groups for 5 minutes.
 
 ### Caching
 
-- **Server (nginx):** nginx runs in front of the app (supervisord) and keeps each image, keyed by
-  its `ETag`: the file's digest and the drawing parameters (`dpi`, `format`, `target`, `w`, `h`).
-  The access check returns that ETag, so a changed file is a new entry. A hit costs the access
-  check (one entitycore metadata call), no download and no drawing. Only images are stored, never
-  errors.
-  Concurrent misses share one render (`proxy_cache_lock`). 8 GB on disk (about 500 000 images),
-  7 days unused.
-  [nginx/nginx.conf](nginx/nginx.conf). Every preview response says `X-Cache: HIT` or `MISS`.
-- **Client:** `Cache-Control: private, max-age=3600` and an `ETag`: the browser reuses the image
-  for an hour, then revalidates and gets an empty 304 when it is unchanged. No shared proxy stores it.
-- **CORS:** nginx adds `Access-Control-Allow-Origin` per request, from the same allow-list as the
-  app (`WHITELISTED_CORS_URLS`, `CORS_ORIGIN_REGEX`), so one cached image serves every origin.
+- **Server.** nginx runs in front of the app under supervisord and keeps each image. The key is
+  the image's `ETag`, which the access check returns. It holds the file's digest and the drawing
+  parameters `dpi`, `format`, `target`, `w` and `h`, so a changed file is a new entry. A hit costs
+  one entitycore metadata call. It downloads nothing and draws nothing. nginx stores images only,
+  never errors. Concurrent misses share one render with `proxy_cache_lock`. The cache holds 8 GB
+  on disk, about 500 000 images, and drops an image unused for 7 days. Every preview response
+  says `X-Cache: HIT` or `MISS`. The config is [nginx/nginx.conf](nginx/nginx.conf).
+- **Browser.** Each image has an `ETag` and this header:
+  `Cache-Control: private, max-age=86400, stale-while-revalidate=2592000`. The browser reuses
+  the image for a day without asking. For 30 more days, it shows the image at once and
+  revalidates in the background. The answer is an empty 304 when the image is unchanged. A
+  replaced file or a new model trace shows after a day and one more view. No shared proxy stores
+  the image.
+- **CORS.** nginx adds `Access-Control-Allow-Origin` per request. It uses the same allow-list as
+  the app, `WHITELISTED_CORS_URLS` and `CORS_ORIGIN_REGEX`, so one cached image serves every
+  origin.
+
+### Compared with sonata-cell-position
+
+[sonata-cell-position](https://github.com/openbraininstitute/sonata-cell-position) has the same
+design. nginx and the app run in one container under supervisord. An nginx cache sits in front,
+and `auth_request` runs before every answer, a cache hit too. nginx adds CORS headers and never
+stores them.
+
+| | sonata-cell-position | this service |
+|---|---|---|
+| What the check asks | Keycloak checks that the token is valid. Any logged-in user may read any cached answer. | entitycore checks that this caller may read this entity. |
+| Check answer cached | 1 hour per token, keyed by a SHA-512 hash from the njs module. A revoked token works for up to 1 hour. | Never. A removed access stops at once on the server, and no token reaches the disk. |
+| Cache key | The URL with its query. | The check's `ETag`, the file digest and the drawing parameters. |
+| Errors stored | 400, 404 and 422, for 1 minute. | None. nginx stores images only. |
+| Check cannot run | nginx's HTML 500. | A 503 problem with CORS and `Retry-After`. |
+
+This service pays one entitycore metadata call per request, a hit too. Two changes are worth
+taking back to sonata-cell-position. It can stop storing errors. It needs a per-entity check if
+its data stops being readable by every user.
 
 ### Timing
 
@@ -138,9 +182,9 @@ make up
 
 - API through nginx and its cache: http://localhost:8003/docs
 - Cache dashboard ([GoAccess](https://goaccess.io), live): http://localhost:7890. Its "Cache
-  Status" panel counts HIT (served from the cache), MISS (drawn, then stored) and BYPASS (not
-  cacheable: health, docs, refused previews). "Requested Files" lists every image URL with its hits and
-  times.
+  Status" panel counts HIT, an image from the cache, MISS, an image drawn then stored, and the
+  answers nginx does not cache, such as health, docs and refused previews. "Requested Files"
+  lists every image URL with its hits and times.
 
 ```bash
 make cache-ls
@@ -163,8 +207,8 @@ To start clean: `make dashboard-clear` empties the dashboard's data (it keeps ca
 `make cache-clear` empties the image cache (it keeps the dashboard), and `make down` followed by
 `docker compose down -v` removes both for good.
 
-`make cache-ls` lists what nginx's cache holds right now, one line per image (path and ETag),
-then the count and the size. `make cache-clear` empties it,
+`make cache-ls` lists what nginx's cache holds right now, one line per image with its path and
+ETag, then the count and the size. `make cache-clear` empties it,
 `make logs` follows nginx and app logs, `make down` stops everything.
 
 ### The app alone, with reload (no nginx, so no server cache)
@@ -275,10 +319,16 @@ channel recordings and model traces, from an empty cache and then again from the
 one after the other, never together: they use staging entitycore. Results: `reports/`.
 
 `make smoke` draws every golden case inside the Docker image. `make e2e` runs the image against a
-fake entitycore and checks over HTTP: no token is 401, a refused miss is not stored, a hit asks
-entitycore for access and downloads nothing, a stored image is refused to an outsider and to a
-made-up token, entitycore down means no stored image, query order does not matter, 304, CORS and
-preflight, eight concurrent misses download once. CI runs both.
+fake entitycore and checks these over HTTP:
+
+- No token is a 401, and nginx stores no refused miss.
+- A hit asks entitycore for access and downloads nothing.
+- An outsider and a made-up token get an error, not the stored image.
+- With entitycore down, no stored image goes out. With the app down, nginx answers a 503 problem.
+- Query order does not matter, 304, CORS and preflight work, and eight concurrent misses download
+  once.
+
+CI runs both.
 
 ## Acknowledgements
 
