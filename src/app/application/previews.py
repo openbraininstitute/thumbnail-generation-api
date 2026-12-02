@@ -1,7 +1,4 @@
-"""Preview use cases: ``plan`` reads the asset's metadata (ETag, size); ``draw`` renders it.
-
-Both run only on an nginx cache miss. entitycore decides access.
-"""
+"""Preview use cases: ``plan`` reads the asset's metadata (ETag, size); ``draw`` renders it."""
 
 import time
 from uuid import UUID

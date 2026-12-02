@@ -1,13 +1,15 @@
 """End-to-end check of the image: nginx cache + granian app, against a fake entitycore.
 
 ``make e2e``. Runs the image as ECS does (read-only root, BASE_PATH) and checks over HTTP: a hit
-calls nothing, errors are never stored, CORS per origin, concurrent misses draw once.
+asks entitycore for access and downloads nothing, a caller without access never gets a stored
+image, errors are never stored, CORS per origin, concurrent misses draw once.
 """
 
 import hashlib
 import http.client
 import json
 import socket
+import statistics
 import subprocess
 import sys
 import threading
@@ -32,6 +34,7 @@ class Entitycore:
 
     metadata = 0
     downloads = 0
+    down = False
     digest = hashlib.sha256(SWC).hexdigest()
     lock = threading.Lock()
 
@@ -43,6 +46,8 @@ class Handler(BaseHTTPRequestHandler):
         """Quiet."""
 
     def _send(self, status: int, body: bytes = b"", headers: dict[str, str] | None = None) -> None:
+        if Entitycore.down:
+            status, body, headers = 503, b"", None
         self.send_response(status)
         for name, value in (headers or {}).items():
             self.send_header(name, value)
@@ -156,7 +161,7 @@ def main() -> int:
             except OSError:
                 pass
             time.sleep(0.5)
-        run(port)
+        run(port, name)
         lines = docker_logs(name).stdout
         nginx_lines = [
             json.loads(line) for line in lines.splitlines() if '"logger":"nginx"' in line
@@ -167,6 +172,12 @@ def main() -> int:
             and all(line["request_id"] for line in nginx_lines)
             and {"HIT", "MISS"} <= {line["cache"] for line in nginx_lines},
             nginx_lines[-1:],
+        )
+        hits = [line for line in nginx_lines if line["cache"] == "HIT"]
+        check(
+            "nginx logs the access check's time on every hit",
+            bool(hits) and all(float(line["access_rt"]) >= 0 for line in hits),
+            hits[-1:],
         )
     finally:
         if failures:
@@ -227,7 +238,7 @@ def cors_checks(port: int, preview: str) -> None:
     )
 
 
-def run(port: int) -> None:
+def run(port: int, name: str) -> None:
     query = f"entity_id={ENTITY}&asset_id={ASSET}&dpi=100&format=webp"
     preview = f"{BASE}/core/cell-morphology/preview?{query}"
     status, headers, _ = get(port, f"{BASE}/health")
@@ -247,7 +258,13 @@ def run(port: int) -> None:
     status, headers, body = get(port, preview, Authorization=OUTSIDER)
     check("outsider on a miss: entitycore refuses, 404", status == 404, status)
 
+    metadata = Entitycore.metadata
     status, headers, first = get(port, preview, Authorization=MEMBER)
+    check(
+        "a miss reads the metadata once: the route uses the check's plan",
+        Entitycore.metadata == metadata + 1,
+        Entitycore.metadata - metadata,
+    )
     check(
         "member after the refusal: 200 from a MISS (the 404 was not stored)",
         status == 200
@@ -257,14 +274,14 @@ def run(port: int) -> None:
     )
     check(
         "browser caching headers",
-        headers.get("cache-control") == "private, max-age=3600"
+        headers.get("cache-control") == "private, max-age=86400, stale-while-revalidate=2592000"
         and headers.get("etag", "").startswith('"'),
         headers,
     )
     timing = headers.get("server-timing", "")
     check(
         "a miss carries the app's phases in Server-Timing",
-        all(f"{name};dur=" in timing for name in ("meta", "download", "render", "app"))
+        all(f"{name};dur=" in timing for name in ("download", "render", "app"))
         and 'cache;desc="MISS"' in timing,
         timing,
     )
@@ -279,8 +296,8 @@ def run(port: int) -> None:
         (status, headers.get("x-cache")),
     )
     check(
-        "a hit makes no call to entitycore",
-        (Entitycore.metadata, Entitycore.downloads) == (metadata, 1),
+        "a hit asks entitycore for access once (metadata) and downloads nothing",
+        (Entitycore.metadata, Entitycore.downloads) == (metadata + 1, 1),
         (Entitycore.metadata - metadata, Entitycore.downloads),
     )
     check(
@@ -343,11 +360,97 @@ def run(port: int) -> None:
         Entitycore.downloads - downloads,
     )
 
-    status, headers, _ = get(port, preview, Authorization=OUTSIDER)
+    access_checks(port, preview, first)
+    app_down_check(port, name, preview)
+
+
+def access_checks(port: int, preview: str, image: bytes) -> None:
+    for who, token in (("an outsider", OUTSIDER), ("a made-up token", "Bearer junk")):
+        status, headers, body = get(port, preview, Authorization=token, Origin=ALLOWED_ORIGIN)
+        check(
+            f"cached image, {who}: the app's 404 problem, not the image",
+            status == 404
+            and json.loads(body)["code"] == "ASSET_NOT_FOUND"
+            and headers.get("content-type") == "application/problem+json"
+            and "x-cache" not in headers
+            and headers.get("access-control-allow-origin") == ALLOWED_ORIGIN,
+            (status, headers.get("x-cache"), body[:80]),
+        )
+    status, headers, body = get(port, preview)
     check(
-        "KNOWN GAP (planned next): a cached image is sent to any token, no access check",
-        status == 200 and headers.get("x-cache") == "HIT",
-        status,
+        "cached image, no token: 401 problem with one WWW-Authenticate",
+        status == 401
+        and json.loads(body)["code"] == "UNAUTHENTICATED"
+        and [k for k, _ in RAW_HEADERS].count("www-authenticate") == 1,
+        (status, RAW_HEADERS),
+    )
+
+    other = "00000000-0000-0000-0000-00000000e002"
+    status, headers, _ = get(port, f"{preview}&entity_id={other}", Authorization=MEMBER)
+    check(
+        "a repeated parameter: the app's reading decides, no stored image of the other reading",
+        status == 404 and "x-cache" not in headers,
+        (status, headers.get("x-cache")),
+    )
+
+    status, _, _ = get(port, f"/_access{preview}", Authorization=MEMBER)
+    check("a client cannot ask the gate itself: 404", status == 404, status)
+
+    forged = preview.replace("dpi=100", "dpi=80")
+    status, _, _ = get(port, forged, Authorization=MEMBER, X_Preview_Plan="not-a-plan")
+    check("a client's X-Preview-Plan never reaches the app", status == 200, status)
+
+    Entitycore.down = True
+    metadata = Entitycore.metadata
+    status, headers, body = get(port, preview, Authorization=MEMBER)
+    Entitycore.down = False
+    check(
+        "entitycore down: no stored image, a 503 from nginx, entitycore asked once",
+        status == 503
+        and json.loads(body)["code"] == "SERVICE_UNAVAILABLE"
+        and Entitycore.metadata == metadata + 1,
+        (status, body[:80], Entitycore.metadata - metadata),
+    )
+
+    status, headers, body = get(port, preview, Authorization=MEMBER)
+    check(
+        "the member after all the refusals: still the HIT, same bytes",
+        status == 200 and headers.get("x-cache") == "HIT" and body == image,
+        (status, headers.get("x-cache")),
+    )
+
+    times = []
+    for _ in range(100):
+        started = time.perf_counter()
+        get(port, preview, Authorization=MEMBER)
+        times.append((time.perf_counter() - started) * 1000)
+    print(f"info hit with its access check: median {statistics.median(times):.1f} ms (100 hits)")
+
+
+def app_down_check(port: int, name: str, preview: str) -> None:
+    supervisorctl = [
+        "docker",
+        "exec",
+        name,
+        "supervisorctl",
+        "-c",
+        "/etc/supervisor/supervisord.conf",
+    ]
+    subprocess.run([*supervisorctl, "stop", "app"], check=True, capture_output=True)
+    try:
+        status, headers, body = get(port, preview, Authorization=MEMBER, Origin=ALLOWED_ORIGIN)
+    finally:
+        subprocess.run([*supervisorctl, "start", "app"], check=True, capture_output=True)
+    check(
+        "app down: 503 problem with CORS and Retry-After, not nginx's HTML 500",
+        status == 503
+        and headers.get("content-type") == "application/problem+json"
+        and json.loads(body)["status"] == 503
+        and json.loads(body)["code"] == "SERVICE_UNAVAILABLE"
+        and headers.get("access-control-allow-origin") == ALLOWED_ORIGIN
+        and "retry-after" in headers
+        and "x-cache" not in headers,
+        (status, headers, body[:120]),
     )
 
 

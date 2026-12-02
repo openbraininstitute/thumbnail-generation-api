@@ -2,7 +2,7 @@
   "openapi": "3.1.0",
   "info": {
     "title": "Thumbnail Generation API",
-    "version": "0.7.0"
+    "version": "0.8.0"
   },
   "paths": {
     "/api/thumbnail-generation/core/cell-morphology/preview": {
@@ -1041,6 +1041,7 @@
           "PLOT_DATA_NOT_FOUND",
           "VALIDATION_RESULT_NOT_FOUND",
           "ENTITYCORE_UNAVAILABLE",
+          "SERVICE_UNAVAILABLE",
           "INTERNAL"
         ],
         "title": "ErrorCode",

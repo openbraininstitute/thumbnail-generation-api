@@ -2,6 +2,44 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.8.0] - 01/12/2026
+
+### Security
+
+- nginx checks every preview request with entitycore, a cache hit too. It asks the app first with
+  `auth_request`, so a caller who may not read the entity never gets a stored image. In 0.7.0, any
+  request with a bearer token got the stored image.
+- A crash in the check is a refusal. When the check cannot run because entitycore or the app is
+  down, nginx answers a 503 problem with the code `SERVICE_UNAVAILABLE` that the browser can read,
+  not an HTML 500. entitycore is asked once, not a second time by the refused request.
+
+### Fixed
+
+- A new `thumbnail` validation result of a model trace shows at once from nginx, because its cache
+  key follows the file, and within 5 minutes in a browser that had the old one
+  (`Cache-Control: private, max-age=300`). 0.7.0 kept the old image for up to 1 hour in nginx and
+  1 more hour in the browser.
+- A model trace reads entitycore once, not twice: the validation result list already holds each
+  result's assets.
+
+### Changed
+
+- The access check passes the plan it read to the main request (`X-Preview-Plan`, set by nginx
+  only), so a miss reads the asset's metadata once and the key and the image come from one read.
+- The nginx cache key is the image's `ETag`, which the access check returns. It holds the file's
+  digest and the drawing parameters, so a changed file is a new entry. In 0.7.0, the key was the
+  drawing parameters from the URL.
+- The nginx cache holds 8 GB on disk and about 500 000 images. It held 1 GB and 80 000.
+- Browsers keep an image for a day without asking. For 30 more days, they show it at once and
+  revalidate in the background. The header is
+  `private, max-age=86400, stale-while-revalidate=2592000`. It was `private, max-age=3600`. A user
+  who loses access still sees the images in their browser for up to a day and one more view. A
+  model trace is the exception, see Fixed.
+
+### Added
+
+- The error code `SERVICE_UNAVAILABLE` (503).
+
 ## [0.7.0] - 10/11/2026
 
 Re-architecture. Same URLs, parameters, operation ids and images.

@@ -1,10 +1,10 @@
 """The preview routes, ``/core/{entity}/preview``, called by core-web-app and neuroagent-ts.
 
 Do not rename functions, paths or parameters: neuroagent-ts names its generated types after the
-operation ids (``tests/api/test_openapi.py`` checks them). nginx caches each image, so these run
-only on a cache miss; the browser keeps it an hour (``private``), then revalidates with the ETag.
+operation ids (``tests/api/test_openapi.py`` checks them).
 """
 
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -12,6 +12,7 @@ from fastapi import APIRouter, Depends, Header, Query, Request, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel
 
+from app.api import access
 from app.api.problems import RESPONSES
 from app.application.previews import Plan, Previews, is_current
 from app.domain.errors import ErrorCode
@@ -24,9 +25,11 @@ from app.domain.preview import (
     RenderSpec,
 )
 
-CACHE_CONTROL = "private, max-age=3600"
-# nginx keeps a model trace 1 h, not 30 d: its key has no asset id, and a re-run adds a new trace.
-MODEL_TRACE_NGINX_SECONDS = 3600
+DAY = 86_400
+# The URL holds no version: a day fresh, then shown while revalidating (RFC 5861), not a month.
+CACHE_CONTROL = f"private, max-age={DAY}, stale-while-revalidate={30 * DAY}"
+# A model trace URL has no asset id, and a re-run adds a new trace: asked again after 5 min.
+MODEL_TRACE_CACHE_CONTROL = "private, max-age=300"
 MAX_PIXELS_SIDE = 4096  # a simulation plot side; bounds what one request can make kaleido draw
 
 IMAGE = {  # the 200 answer: an image in the asked format (png by default)
@@ -93,11 +96,15 @@ async def answer(
     request: Request,
     previews: Previews,
     caller: Caller,
-    plan: Plan,
-    extra: dict[str, str] | None = None,
+    read_plan: Callable[[], Awaitable[Plan]],
+    cache_control: str = CACHE_CONTROL,
 ) -> Response:
     """The image, or a 304 when the caller's copy is current (checked before any download)."""
-    headers = {"ETag": plan.etag, "Cache-Control": CACHE_CONTROL, **(extra or {})}
+    plan = access.forwarded_plan(request) or await read_plan()
+    if request.scope.get(access.CHECK_SCOPE_KEY):
+        headers = {"ETag": plan.etag, access.PLAN_HEADER: access.plan_header(plan)}
+        return Response(status_code=access.ALLOWED, headers=headers)
+    headers = {"ETag": plan.etag, "Cache-Control": cache_control}
     if is_current(request.headers.get("if-none-match"), plan.etag):
         return Response(status_code=304, headers=headers)
     content = await previews.draw(caller, plan)
@@ -113,8 +120,9 @@ async def _asset_preview(
     asset_id: UUID,
     spec: RenderSpec,
 ) -> Response:
-    plan = await previews.plan(caller, route, entity_id, asset_id, spec)
-    return await answer(request, previews, caller, plan)
+    return await answer(
+        request, previews, caller, lambda: previews.plan(caller, route, entity_id, asset_id, spec)
+    )
 
 
 @router.get("/cell-morphology/preview", response_model=None)
@@ -170,10 +178,13 @@ async def get_model_trace_preview(
     request: Request, previews: PreviewsDep, caller: CallerDep, entity_id: UUID
 ) -> Response:
     """The stored trace thumbnail of an e-model or me-model (its ``thumbnail`` validation)."""
-    plan = await previews.plan_model_trace(caller, entity_id)
-    # X-Accel-Expires: nginx's lifetime for this answer (nginx hides it from the client).
-    expires = {"X-Accel-Expires": str(MODEL_TRACE_NGINX_SECONDS)}
-    return await answer(request, previews, caller, plan, expires)
+    return await answer(
+        request,
+        previews,
+        caller,
+        lambda: previews.plan_model_trace(caller, entity_id),
+        MODEL_TRACE_CACHE_CONTROL,
+    )
 
 
 # Last: its first path segment is a variable, so it would match the fixed paths above.
