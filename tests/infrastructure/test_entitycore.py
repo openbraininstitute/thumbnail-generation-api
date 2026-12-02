@@ -131,24 +131,22 @@ async def test_model_trace_finds_the_png_of_the_thumbnail_validation() -> None:
     result = uuid4()
     png_id = uuid4()
 
-    def handle(request: httpx2.Request) -> httpx2.Response:
-        if request.url.path == "/validation-result":
-            assert request.url.params["name"] == "thumbnail"
-            assert request.url.params["validated_entity_id"] == str(ENTITY)
-            return httpx2.Response(200, json={"data": [{"id": str(result)}], "pagination": {}})
-        return httpx2.Response(
-            200,
-            json={
-                "data": [
-                    asset_row(uuid4(), content_type="text/plain"),
-                    asset_row(png_id, content_type="image/png"),
-                ]
-            },
-        )
+    assets = [
+        asset_row(uuid4(), content_type="text/plain"),
+        asset_row(png_id, content_type="image/png"),
+    ]
 
-    core, _ = adapter(handle)
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        assert request.url.path == "/validation-result"
+        assert request.url.params["name"] == "thumbnail"
+        assert request.url.params["validated_entity_id"] == str(ENTITY)
+        row = {"id": str(result), "assets": assets}
+        return httpx2.Response(200, json={"data": [row], "pagination": {}})
+
+    core, seen = adapter(handle)
     found_result, png = await core.model_trace(CALLER, ENTITY)
     assert (found_result, png.id) == (result, png_id)
+    assert len(seen) == 1
 
 
 async def test_model_trace_without_a_result() -> None:
@@ -198,18 +196,12 @@ async def test_a_slow_download_stops_at_the_deadline() -> None:
 
 async def test_model_trace_uses_the_latest_thumbnail_validation() -> None:
     old, new = uuid4(), uuid4()
+    png = [asset_row(content_type="image/png")]
     rows = [
-        {"id": str(old), "creation_date": "2026-01-01T00:00:00Z"},
-        {"id": str(new), "creation_date": "2026-03-01T00:00:00Z"},
-        {"id": str(uuid4()), "creation_date": "2026-02-01T00:00:00Z"},
+        {"id": str(old), "creation_date": "2026-01-01T00:00:00Z", "assets": png},
+        {"id": str(new), "creation_date": "2026-03-01T00:00:00Z", "assets": png},
+        {"id": str(uuid4()), "creation_date": "2026-02-01T00:00:00Z", "assets": png},
     ]
-
-    def handle(request: httpx2.Request) -> httpx2.Response:
-        if request.url.path == "/validation-result":
-            return httpx2.Response(200, json={"data": rows})
-        assert request.url.path == f"/validation-result/{new}/assets"
-        return httpx2.Response(200, json={"data": [asset_row(content_type="image/png")]})
-
-    core, _ = adapter(handle)
+    core, _ = adapter(lambda _: httpx2.Response(200, json={"data": rows}))
     found, _ = await core.model_trace(CALLER, ENTITY)
     assert found == new

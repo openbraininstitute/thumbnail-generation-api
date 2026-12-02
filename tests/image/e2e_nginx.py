@@ -258,7 +258,13 @@ def run(port: int, name: str) -> None:
     status, headers, body = get(port, preview, Authorization=OUTSIDER)
     check("outsider on a miss: entitycore refuses, 404", status == 404, status)
 
+    metadata = Entitycore.metadata
     status, headers, first = get(port, preview, Authorization=MEMBER)
+    check(
+        "a miss reads the metadata once: the route uses the check's plan",
+        Entitycore.metadata == metadata + 1,
+        Entitycore.metadata - metadata,
+    )
     check(
         "member after the refusal: 200 from a MISS (the 404 was not stored)",
         status == 200
@@ -275,7 +281,7 @@ def run(port: int, name: str) -> None:
     timing = headers.get("server-timing", "")
     check(
         "a miss carries the app's phases in Server-Timing",
-        all(f"{name};dur=" in timing for name in ("meta", "download", "render", "app"))
+        all(f"{name};dur=" in timing for name in ("download", "render", "app"))
         and 'cache;desc="MISS"' in timing,
         timing,
     )
@@ -390,13 +396,20 @@ def access_checks(port: int, preview: str, image: bytes) -> None:
     status, _, _ = get(port, f"/_access{preview}", Authorization=MEMBER)
     check("a client cannot ask the gate itself: 404", status == 404, status)
 
+    forged = preview.replace("dpi=100", "dpi=80")
+    status, _, _ = get(port, forged, Authorization=MEMBER, X_Preview_Plan="not-a-plan")
+    check("a client's X-Preview-Plan never reaches the app", status == 200, status)
+
     Entitycore.down = True
+    metadata = Entitycore.metadata
     status, headers, body = get(port, preview, Authorization=MEMBER)
     Entitycore.down = False
     check(
-        "entitycore down: no access check, so no stored image (503)",
-        status == 503 and json.loads(body)["code"] == "ENTITYCORE_UNAVAILABLE",
-        (status, body[:80]),
+        "entitycore down: no stored image, a 503 from nginx, entitycore asked once",
+        status == 503
+        and json.loads(body)["code"] == "SERVICE_UNAVAILABLE"
+        and Entitycore.metadata == metadata + 1,
+        (status, body[:80], Entitycore.metadata - metadata),
     )
 
     status, headers, body = get(port, preview, Authorization=MEMBER)

@@ -9,18 +9,23 @@ All notable changes to this project will be documented in this file.
 - nginx checks every preview request with entitycore, a cache hit too. It asks the app first with
   `auth_request`, so a caller who may not read the entity never gets a stored image. In 0.7.0, any
   request with a bearer token got the stored image.
-- A crash in the check is a refusal. When the check cannot run because the app is down, nginx
-  answers a 503 problem with the code `SERVICE_UNAVAILABLE` that the browser can read, not an
-  HTML 500.
+- A crash in the check is a refusal. When the check cannot run because entitycore or the app is
+  down, nginx answers a 503 problem with the code `SERVICE_UNAVAILABLE` that the browser can read,
+  not an HTML 500. entitycore is asked once, not a second time by the refused request.
 
 ### Fixed
 
-- A new `thumbnail` validation result of a model trace shows at once. The nginx cache key follows
-  the file, and a model trace is `Cache-Control: private, no-cache`, so the browser asks on every
-  view. 0.7.0 kept the old image for up to 1 hour in nginx and 1 more hour in the browser.
+- A new `thumbnail` validation result of a model trace shows at once from nginx, because its cache
+  key follows the file, and within 5 minutes in a browser that had the old one
+  (`Cache-Control: private, max-age=300`). 0.7.0 kept the old image for up to 1 hour in nginx and
+  1 more hour in the browser.
+- A model trace reads entitycore once, not twice: the validation result list already holds each
+  result's assets.
 
 ### Changed
 
+- The access check passes the plan it read to the main request (`X-Preview-Plan`, set by nginx
+  only), so a miss reads the asset's metadata once and the key and the image come from one read.
 - The nginx cache key is the image's `ETag`, which the access check returns. It holds the file's
   digest and the drawing parameters, so a changed file is a new entry. In 0.7.0, the key was the
   drawing parameters from the URL.

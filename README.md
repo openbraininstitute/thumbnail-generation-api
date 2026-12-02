@@ -46,7 +46,8 @@ holds no access rule of its own.
 
 nginx checks every request, a cache hit too. It asks the app first with `auth_request`, the
 external authorization pattern. The app reads the asset's metadata from entitycore with the
-caller's token and headers. It downloads nothing and draws nothing. The code is in
+caller's token and headers. It downloads nothing and draws nothing. Its 204 carries the plan it
+read, and nginx passes it to the main request, so a miss reads the metadata once. The code is in
 [src/app/api/access.py](src/app/api/access.py).
 
 ```mermaid
@@ -60,14 +61,24 @@ sequenceDiagram
     A->>E: the asset's metadata, as the caller
     E-->>A: the asset, or a refusal
     alt entitycore says yes
-        A-->>N: 204 and the ETag
-        N-->>B: the stored image (HIT), or the app draws it and nginx stores it (MISS)
-    else refused, no token, or entitycore down
+        A-->>N: 204, the ETag and the plan
+        alt stored (HIT)
+            N-->>B: the stored image
+        else not stored (MISS)
+            N->>A: the request and the check's plan
+            A->>E: the file, as the caller
+            E-->>A: the file
+            A-->>N: the image, and nginx stores it
+            N-->>B: the image
+        end
+    else refused, no token, or bad input
         A-->>N: 403
         N->>A: the same request, never cached
-        A-->>N: the real error: 401, 404 or 503
+        A->>E: the asset's metadata again (not without a token)
+        E-->>A: the refusal
+        A-->>N: the real error: 401, 404 or 422
         N-->>B: that error
-    else the app is down or too slow
+    else entitycore down, or the app down or too slow
         N-->>B: a 503 problem with CORS and Retry-After
     end
 ```
@@ -91,8 +102,8 @@ keeps a user's Keycloak groups for 5 minutes.
   the image for a day without asking. For 30 more days, it shows the image at once and
   revalidates in the background. The answer is an empty 304 when the image is unchanged. A
   replaced file shows after a day and one more view. A model trace is
-  `Cache-Control: private, no-cache`: its URL has no asset id, so the browser asks on every view
-  and a new trace shows at once. No shared proxy stores the image.
+  `Cache-Control: private, max-age=300`: its URL has no asset id, so the browser asks again after
+  5 minutes and a new trace shows by then. No shared proxy stores the image.
 - **CORS.** nginx adds `Access-Control-Allow-Origin` per request. It uses the same allow-list as
   the app, `WHITELISTED_CORS_URLS` and `CORS_ORIGIN_REGEX`, so one cached image serves every
   origin.
@@ -155,7 +166,7 @@ drawing alone. `app`: the whole request in the app. The request log line carries
 | 422 | `ASSET_UNREADABLE` | not the SWC, NWB or JSON the renderer reads |
 | 500 | `INTERNAL` | a crash (the raw error is logged, never sent) |
 | 503 | `ENTITYCORE_UNAVAILABLE` | entitycore timeout, network error, 5xx or 429: try again later |
-| 503 | `SERVICE_UNAVAILABLE` | nginx: the app did not answer the access check, try again later |
+| 503 | `SERVICE_UNAVAILABLE` | nginx: the access check could not run (entitycore or the app down) |
 
 `ASSET_NOT_FOUND`, `CONTENT_EMPTY` and `VALIDATION_RESULT_NOT_FOUND` keep their old values. Only
 409 and 503 are worth retrying. Source: [src/app/domain/errors.py](src/app/domain/errors.py) and
@@ -326,7 +337,8 @@ fake entitycore and checks these over HTTP:
 - No token is a 401, and nginx stores no refused miss.
 - A hit asks entitycore for access and downloads nothing.
 - An outsider and a made-up token get an error, not the stored image.
-- With entitycore down, no stored image goes out. With the app down, nginx answers a 503 problem.
+- A miss reads the metadata once, and a client's `X-Preview-Plan` never reaches the app.
+- With entitycore down or the app down, no stored image goes out and nginx answers a 503 problem.
 - Query order does not matter, 304, CORS and preflight work, and eight concurrent misses download
   once.
 

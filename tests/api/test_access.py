@@ -3,7 +3,7 @@ from uuid import uuid4
 
 import pytest
 
-from app.api.access import PREFIX
+from app.api.access import PLAN_HEADER, PREFIX
 from app.domain.errors import ErrorCode
 from app.domain.preview import EntityRoute
 from app.settings import ApiSettings, RenderSettings, Settings
@@ -44,7 +44,6 @@ async def test_a_reader_gets_204_and_the_images_etag_without_a_download(
         pytest.param({}, {}, None, id="no-token-401"),
         pytest.param(bearer(), {"dpi": "5"}, None, id="bad-input-422"),
         pytest.param(bearer(), {}, ErrorCode.Unauthenticated, id="token-refused"),
-        pytest.param(bearer(), {}, ErrorCode.EntitycoreUnavailable, id="entitycore-down-503"),
     ],
 )
 async def test_everything_else_is_403(
@@ -57,6 +56,27 @@ async def test_everything_else_is_403(
         gate = await http.get(PREFIX + MORPHOLOGY, params=query, headers=headers)
     assert gate.status_code == 403
     assert fake.content_calls == 0
+
+
+async def test_entitycore_down_is_503_so_nginx_does_not_ask_again(fake: FakeEntityCore) -> None:
+    entity, asset = fake.add(EntityRoute.CellMorphology, SWC)
+    fake.refusal = ErrorCode.EntitycoreUnavailable
+    params = {"entity_id": str(entity), "asset_id": str(asset)}
+    async with client(fake) as http:
+        gate = await http.get(PREFIX + MORPHOLOGY, params=params, headers=bearer())
+    assert gate.status_code == 503
+
+
+async def test_a_miss_reads_the_metadata_once_with_the_checks_plan(fake: FakeEntityCore) -> None:
+    entity, asset = fake.add(EntityRoute.CellMorphology, SWC)
+    params = {"entity_id": str(entity), "asset_id": str(asset), "dpi": "100"}
+    async with client(fake) as http:
+        gate = await http.get(PREFIX + MORPHOLOGY, params=params, headers=bearer())
+        plan = {PLAN_HEADER: gate.headers[PLAN_HEADER]}
+        image = await http.get(MORPHOLOGY, params=params, headers=bearer(**plan))
+    assert image.status_code == 200
+    assert image.headers["etag"] == gate.headers["etag"]
+    assert (fake.asset_calls, fake.content_calls) == (1, 1)
 
 
 async def test_the_gate_follows_the_base_path_and_every_route(fake: FakeEntityCore) -> None:

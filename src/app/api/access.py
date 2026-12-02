@@ -1,10 +1,31 @@
 """nginx's access check (``auth_request``), before a cached image is sent or stored."""
 
+import base64
+
+from starlette.requests import Request
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from app.application.previews import Plan
 
 PREFIX = "/_access"
 CHECK_SCOPE_KEY = "app.access_check"
-ALLOWED, REFUSED = 204, 403
+PLAN_HEADER = "x-preview-plan"
+ALLOWED, REFUSED, UNAVAILABLE = 204, 403, 503
+
+
+def plan_header(plan: Plan) -> str:
+    """The plan an allowed check read, as one header line for nginx to pass on."""
+    return base64.urlsafe_b64encode(plan.model_dump_json().encode()).decode()
+
+
+def forwarded_plan(request: Request) -> Plan | None:
+    """The plan the check read: a miss then reads entitycore's metadata once, not twice.
+
+    Trusted: nginx sets the header on every request it proxies (``includes/proxy.conf``), and
+    the download still goes to entitycore with the caller's token.
+    """
+    value = request.headers.get(PLAN_HEADER)
+    return Plan.model_validate_json(base64.urlsafe_b64decode(value)) if value else None
 
 
 def is_allowed_check(path: str, status: int) -> bool:
@@ -20,7 +41,7 @@ class AccessGate:
         self.app = app
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
-        """204 or 403 for an access check; any other request goes through untouched."""
+        """204, 403 or 503 for an access check; any other request goes through untouched."""
         if scope["type"] != "http" or not scope["path"].startswith(PREFIX):
             await self.app(scope, receive, send)
             return
@@ -29,10 +50,11 @@ class AccessGate:
 
         async def yes_or_no(message: Message) -> None:
             nonlocal answered
-            # One "no" for every refusal: auth_request fails on any other status.
+            # One "no" for every refusal: auth_request fails on any other status. A 503 passes:
+            # nginx answers it (error_page 500) without asking a struggling entitycore again.
             if message["type"] == "http.response.start":
                 answered = True
-                if message["status"] != ALLOWED:
+                if message["status"] not in {ALLOWED, UNAVAILABLE}:
                     message = {**message, "status": REFUSED}
             await send(message)
 

@@ -4,6 +4,7 @@ Do not rename functions, paths or parameters: neuroagent-ts names its generated 
 operation ids (``tests/api/test_openapi.py`` checks them).
 """
 
+from collections.abc import Awaitable, Callable
 from typing import Annotated, Literal
 from uuid import UUID
 
@@ -27,8 +28,8 @@ from app.domain.preview import (
 DAY = 86_400
 # The URL holds no version: a day fresh, then shown while revalidating (RFC 5861), not a month.
 CACHE_CONTROL = f"private, max-age={DAY}, stale-while-revalidate={30 * DAY}"
-# A model trace URL has no asset id, and a re-run adds a new trace: the browser asks every view.
-REVALIDATE = "private, no-cache"
+# A model trace URL has no asset id, and a re-run adds a new trace: asked again after 5 min.
+MODEL_TRACE_CACHE_CONTROL = "private, max-age=300"
 MAX_PIXELS_SIDE = 4096  # a simulation plot side; bounds what one request can make kaleido draw
 
 IMAGE = {  # the 200 answer: an image in the asked format (png by default)
@@ -95,12 +96,14 @@ async def answer(
     request: Request,
     previews: Previews,
     caller: Caller,
-    plan: Plan,
+    read_plan: Callable[[], Awaitable[Plan]],
     cache_control: str = CACHE_CONTROL,
 ) -> Response:
     """The image, or a 304 when the caller's copy is current (checked before any download)."""
+    plan = access.forwarded_plan(request) or await read_plan()
     if request.scope.get(access.CHECK_SCOPE_KEY):
-        return Response(status_code=access.ALLOWED, headers={"ETag": plan.etag})
+        headers = {"ETag": plan.etag, access.PLAN_HEADER: access.plan_header(plan)}
+        return Response(status_code=access.ALLOWED, headers=headers)
     headers = {"ETag": plan.etag, "Cache-Control": cache_control}
     if is_current(request.headers.get("if-none-match"), plan.etag):
         return Response(status_code=304, headers=headers)
@@ -117,8 +120,9 @@ async def _asset_preview(
     asset_id: UUID,
     spec: RenderSpec,
 ) -> Response:
-    plan = await previews.plan(caller, route, entity_id, asset_id, spec)
-    return await answer(request, previews, caller, plan)
+    return await answer(
+        request, previews, caller, lambda: previews.plan(caller, route, entity_id, asset_id, spec)
+    )
 
 
 @router.get("/cell-morphology/preview", response_model=None)
@@ -174,8 +178,13 @@ async def get_model_trace_preview(
     request: Request, previews: PreviewsDep, caller: CallerDep, entity_id: UUID
 ) -> Response:
     """The stored trace thumbnail of an e-model or me-model (its ``thumbnail`` validation)."""
-    plan = await previews.plan_model_trace(caller, entity_id)
-    return await answer(request, previews, caller, plan, REVALIDATE)
+    return await answer(
+        request,
+        previews,
+        caller,
+        lambda: previews.plan_model_trace(caller, entity_id),
+        MODEL_TRACE_CACHE_CONTROL,
+    )
 
 
 # Last: its first path segment is a variable, so it would match the fixed paths above.

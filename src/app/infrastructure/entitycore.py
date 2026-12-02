@@ -176,10 +176,8 @@ class HttpEntityCore:
             "No thumbnail validation result for this entity",
         )
         result_id = self._parsed(lambda: UUID(latest["id"]))
-        listing = await self._json(
-            caller, f"/{EntityRoute.ValidationResult}/{result_id}/assets", what="Asset"
-        )
-        assets = self._parsed(lambda: [asset_of(row) for row in listing["data"]])
+        # One call: each listed result carries its assets (entitycore's ValidationResultRead).
+        assets = self._parsed(lambda: [asset_of(row) for row in latest["assets"]])
         png = require(
             next((a for a in assets if a.content_type == MODEL_TRACE_MEDIA_TYPE), None),
             ErrorCode.AssetNotFound,
