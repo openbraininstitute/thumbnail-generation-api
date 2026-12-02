@@ -1,3 +1,5 @@
+import io
+import json
 from typing import NoReturn
 from uuid import uuid4
 
@@ -6,7 +8,8 @@ import pytest
 from app.api.access import PLAN_HEADER, PREFIX
 from app.domain.errors import ErrorCode
 from app.domain.preview import EntityRoute
-from app.settings import ApiSettings, RenderSettings, Settings
+from app.logs import configure_logging
+from app.settings import ApiSettings, LogFormat, RenderSettings, Settings
 
 from tests.support import DATA, OUTSIDER, FakeEntityCore, bearer, client
 
@@ -77,6 +80,23 @@ async def test_a_miss_reads_the_metadata_once_with_the_checks_plan(fake: FakeEnt
     assert image.status_code == 200
     assert image.headers["etag"] == gate.headers["etag"]
     assert (fake.asset_calls, fake.content_calls) == (1, 1)
+
+
+async def test_an_allowed_check_logs_entitycores_time_at_info(fake: FakeEntityCore) -> None:
+    entity, asset = fake.add(EntityRoute.CellMorphology, SWC)
+    params = {"entity_id": str(entity), "asset_id": str(asset)}
+    stream = io.StringIO()
+    configure_logging(level="INFO", fmt=LogFormat.Json, stream=stream, cache=False)
+    try:
+        async with client(fake) as http:
+            gate = await http.get(PREFIX + MORPHOLOGY, params=params, headers=bearer())
+    finally:
+        configure_logging(level="DEBUG", fmt=LogFormat.Json, stream=io.StringIO(), cache=False)
+    lines = [json.loads(line) for line in stream.getvalue().splitlines()]
+    check = next(line for line in lines if line.get("path") == PREFIX + MORPHOLOGY)
+    assert gate.status_code == 204
+    assert check["level"] == "INFO"
+    assert "meta_ms" in check
 
 
 async def test_the_gate_follows_the_base_path_and_every_route(fake: FakeEntityCore) -> None:

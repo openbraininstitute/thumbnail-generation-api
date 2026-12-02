@@ -58,8 +58,10 @@ sequenceDiagram
     participant E as entitycore
     B->>N: GET preview, bearer token
     N->>A: /_access, the same path and query
-    A->>E: the asset's metadata, as the caller
-    E-->>A: the asset, or a refusal
+    opt a token and a valid query
+        A->>E: the asset's metadata, as the caller
+        E-->>A: the asset, a refusal, or no answer
+    end
     alt entitycore says yes
         A-->>N: 204, the ETag and the plan
         alt stored (HIT)
@@ -71,15 +73,18 @@ sequenceDiagram
             A-->>N: the image, and nginx stores it
             N-->>B: the image
         end
-    else refused, no token, or bad input
+    else refused, no token, bad input, or a crash
         A-->>N: 403
         N->>A: the same request, never cached
-        A->>E: the asset's metadata again (not without a token)
+        A->>E: the asset's metadata again (with a token and a valid query)
         E-->>A: the refusal
-        A-->>N: the real error: 401, 404 or 422
+        A-->>N: the real error (401, 404, 409, 422...)
         N-->>B: that error
-    else entitycore down, or the app down or too slow
+    else entitycore down
+        A-->>N: 503, after one metadata call
         N-->>B: a 503 problem with CORS and Retry-After
+    else the app down or too slow
+        N-->>B: the same 503 problem
     end
 ```
 
@@ -133,14 +138,15 @@ Every response has a `Server-Timing` header (W3C standard; shown in the browser'
 Network > a request > Timing):
 
 ```
-miss:  meta;dur=13.9, queue;dur=0.0, download;dur=315.0, render_wait;dur=0.2, render;dur=118.5, app;dur=456.4, cache;desc="MISS"
+miss:  queue;dur=0.0, download;dur=1292.4, render_wait;dur=0.1, render;dur=637.0, app;dur=1930.3, cache;desc="MISS"
 hit:   cache;desc="HIT"
 ```
 
-`meta`: entitycore's asset details. `queue`: waiting for a download slot and memory. `download`:
-the file. `render_wait`: waiting for a render slot (high when the process is busy). `render`: the
-drawing alone. `app`: the whole request in the app. The request log line carries the same phases
-(`meta_ms`, `render_wait_ms`, `render_ms`...).
+`queue`: waiting for a download slot and memory. `download`: the file. `render_wait`: waiting
+for a render slot (high when the process is busy). `render`: the drawing alone. `app`: the whole
+request in the app. A miss has no `meta`: it reuses the access check's plan. The request log line
+carries the same phases (`render_wait_ms`, `render_ms`...). The check's own line (`/_access`, at
+INFO) has `meta_ms`, entitycore's time alone. nginx's `access_rt` also counts the app's time.
 
 ### Errors
 

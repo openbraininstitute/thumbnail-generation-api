@@ -28,11 +28,6 @@ def forwarded_plan(request: Request) -> Plan | None:
     return Plan.model_validate_json(base64.urlsafe_b64decode(value)) if value else None
 
 
-def is_allowed_check(path: str, status: int) -> bool:
-    """The answer of a check that said yes."""
-    return status == ALLOWED and path.startswith(PREFIX)
-
-
 class AccessGate:
     """ASGI middleware: under ``PREFIX``, the real route as an access check only."""
 

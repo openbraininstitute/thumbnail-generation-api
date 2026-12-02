@@ -21,7 +21,8 @@ class ErrorCode(StrEnum):
     PlotDataNotFound = "PLOT_DATA_NOT_FOUND"  # no data for the asked target
     ValidationResultNotFound = "VALIDATION_RESULT_NOT_FOUND"  # no model-trace thumbnail
     EntitycoreUnavailable = "ENTITYCORE_UNAVAILABLE"  # timeout, network, 5xx or 429
-    ServiceUnavailable = "SERVICE_UNAVAILABLE"  # nginx: the app did not answer the access check
+    # nginx: the access check could not run (entitycore or the app down)
+    ServiceUnavailable = "SERVICE_UNAVAILABLE"
     Internal = "INTERNAL"  # a crash; its text never reaches a client
 
 
