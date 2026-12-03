@@ -140,6 +140,8 @@ async def test_model_trace_finds_the_png_of_the_thumbnail_validation() -> None:
         assert request.url.path == "/validation-result"
         assert request.url.params["name"] == "thumbnail"
         assert request.url.params["validated_entity_id"] == str(ENTITY)
+        assert request.url.params["order_by"] == "-creation_date"
+        assert request.url.params["page_size"] == "1"
         row = {"id": str(result), "assets": assets}
         return httpx2.Response(200, json={"data": [row], "pagination": {}})
 
@@ -192,16 +194,3 @@ async def test_a_slow_download_stops_at_the_deadline() -> None:
             core.content(CALLER, EntityRoute.CellMorphology, ENTITY, ASSET), timeout=5
         )
     assert caught.value.code is ErrorCode.EntitycoreUnavailable
-
-
-async def test_model_trace_uses_the_latest_thumbnail_validation() -> None:
-    old, new = uuid4(), uuid4()
-    png = [asset_row(content_type="image/png")]
-    rows = [
-        {"id": str(old), "creation_date": "2026-01-01T00:00:00Z", "assets": png},
-        {"id": str(new), "creation_date": "2026-03-01T00:00:00Z", "assets": png},
-        {"id": str(uuid4()), "creation_date": "2026-02-01T00:00:00Z", "assets": png},
-    ]
-    core, _ = adapter(lambda _: httpx2.Response(200, json={"data": rows}))
-    found, _ = await core.model_trace(CALLER, ENTITY)
-    assert found == new

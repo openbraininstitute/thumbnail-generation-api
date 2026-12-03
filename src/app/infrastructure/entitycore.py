@@ -7,7 +7,6 @@ Its 4xx keep their meaning; a timeout, network error, 429 or 5xx is ``ENTITYCORE
 import asyncio
 import time
 from collections.abc import Callable, Mapping
-from datetime import UTC, datetime
 from http import HTTPStatus
 from typing import Any
 from uuid import UUID
@@ -67,17 +66,6 @@ def asset_of(row: Mapping[str, Any]) -> Asset:
         size=row["size"],
         sha256_digest=row.get("sha256_digest"),
     )
-
-
-def _created(row: Mapping[str, Any]) -> datetime:
-    """A row's ``creation_date``; the oldest possible when missing.
-
-    Examples:
-        >>> _created({"creation_date": "2026-01-02T00:00:00Z"}).year
-        2026
-    """
-    stamp = row.get("creation_date")
-    return datetime.fromisoformat(stamp) if stamp else datetime.min.replace(tzinfo=UTC)
 
 
 class HttpEntityCore:
@@ -163,15 +151,19 @@ class HttpEntityCore:
         page = await self._json(
             caller,
             f"/{EntityRoute.ValidationResult}",
-            params={"name": THUMBNAIL_VALIDATION, "validated_entity_id": str(entity_id)},
+            params={
+                "name": THUMBNAIL_VALIDATION,
+                "validated_entity_id": str(entity_id),
+                # A re-run adds a row: entitycore returns only the latest one.
+                "order_by": "-creation_date",
+                "page_size": "1",
+            },
             what="Validation result",
             not_found=ErrorCode.ValidationResultNotFound,
         )
-        # entitycore sorts this list by name only: pick the latest here (a re-run adds a row).
-        # ponytail: reads the first page (30 rows); page through if an entity gets more re-runs.
         rows = self._parsed(lambda: list(page["data"]))
         latest = require(
-            self._parsed(lambda: max(rows, key=_created, default=None)),
+            next(iter(rows), None),
             ErrorCode.ValidationResultNotFound,
             "No thumbnail validation result for this entity",
         )
