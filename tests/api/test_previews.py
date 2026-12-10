@@ -6,6 +6,7 @@ import pytest
 
 from app.domain.errors import ErrorCode
 from app.domain.preview import Asset, Caller, EntityRoute
+from app.logs import package_version
 
 from tests.support import (
     DATA,
@@ -186,14 +187,30 @@ async def test_health(fake: FakeEntityCore) -> None:
     assert response.headers["x-request-id"]
 
 
-async def test_version(fake: FakeEntityCore) -> None:
-    release = settings().model_copy(update={"app_version": "2026.12.10.1", "commit_sha": "abc123"})
+@pytest.mark.parametrize(
+    ("app_version", "commit_sha", "expected_version", "expected_sha"),
+    [
+        ("2026.12.10.1", "abc123", "2026.12.10.1", "abc123"),
+        # A local or Compose image: the Dockerfile and .env.example pass both as "".
+        ("", "", package_version(), None),
+    ],
+    ids=["release image", "build without args"],
+)
+async def test_version(
+    fake: FakeEntityCore,
+    app_version: str,
+    commit_sha: str,
+    expected_version: str,
+    expected_sha: str | None,
+) -> None:
+    release = settings(app_version=app_version, commit_sha=commit_sha)
     async with client(fake, release) as http:
         response = await http.get("/version")
+    assert response.status_code == 200
     assert response.json() == {
         "app_name": "thumbnail-generation-api",
-        "app_version": "2026.12.10.1",
-        "commit_sha": "abc123",
+        "app_version": expected_version,
+        "commit_sha": expected_sha,
     }
 
 

@@ -94,10 +94,12 @@ class FakeEntityCore:
         return result_id, self.files[asset_id][2]
 
 
-def settings() -> Settings:
-    """Test settings: no base path."""
+def settings(*, app_version: str | None = None, commit_sha: str | None = None) -> Settings:
+    """Test settings: no base path. The release values go through validation, as from the env."""
     api = ApiSettings(base_path="", cors_origins=["http://localhost:3000"])
-    return Settings(api=api, render=RenderSettings())
+    return Settings(
+        api=api, render=RenderSettings(), app_version=app_version, commit_sha=commit_sha
+    )
 
 
 @asynccontextmanager
