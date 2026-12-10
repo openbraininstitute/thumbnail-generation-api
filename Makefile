@@ -41,7 +41,7 @@ openapi:  ## Regenerate openapi.json
 	uv run python -m app.api.openapi
 
 audit:  ## Known vulnerabilities in the locked dependencies
-	uv run pip-audit
+	uv run --with pip-audit pip-audit -l
 
 dev:  ## Run the app with reload, no nginx (.env)
 	uv run $(ENV_FLAG) granian --interface asgi --factory --reload --port $(API_PORT) \

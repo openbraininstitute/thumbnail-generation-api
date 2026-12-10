@@ -27,7 +27,7 @@ jobs:
       - name: tests (golden images, openapi.json drift, doctests)
         run: uv run pytest --cov
       - name: dependency audit
-        run: uv run pip-audit
+        run: uv run --with pip-audit pip-audit -l
 
   image:
     # Builds the image and checks it.
