@@ -4,6 +4,7 @@ from uuid import UUID, uuid4
 
 import pytest
 
+from app.api import app as api_app
 from app.domain.errors import ErrorCode
 from app.domain.preview import Asset, Caller, EntityRoute
 from app.logs import package_version
@@ -212,6 +213,24 @@ async def test_version(
         "app_version": expected_version,
         "commit_sha": expected_sha,
     }
+
+
+async def test_the_release_tag_reaches_the_log_and_sentry(
+    fake: FakeEntityCore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The start-up line and Sentry say the same release as /version, not the package version."""
+    inits: list[dict[str, object]] = []
+    lines: list[tuple[str, dict[str, object]]] = []
+    monkeypatch.setattr(api_app.sentry_sdk, "init", lambda **kwargs: inits.append(kwargs))
+    monkeypatch.setattr(api_app.log, "info", lambda event, **fields: lines.append((event, fields)))
+    release = settings(app_version="2026.12.10.1", commit_sha="abc123")
+    release.sentry.dsn = "https://key@sentry.invalid/1"
+
+    async with client(fake, release):
+        pass
+
+    assert inits[0]["release"] == "2026.12.10.1"
+    assert ("started", {"version": "2026.12.10.1", "commit": "abc123", "base_path": ""}) in lines
 
 
 async def test_ion_channel_preview_is_the_old_image(fake: FakeEntityCore) -> None:

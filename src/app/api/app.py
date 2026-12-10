@@ -47,12 +47,15 @@ def create_app(settings: Settings | None = None, entitycore: EntityCore | None =
     """
     settings = settings or get_settings()
     configure_from(settings, component="api")
+    # The release tag from the image build; a build without one falls back to the package version.
+    release = settings.app_version or package_version()
     if settings.sentry.dsn:  # before the app exists, so the FastAPI integration wraps it
         sentry_sdk.init(
             dsn=settings.sentry.dsn,
             traces_sample_rate=settings.sentry.traces_sample_rate,
             profiles_sample_rate=settings.sentry.profiles_sample_rate,
             environment=settings.environment.value,
+            release=settings.app_version,  # None: the SDK detects it (SENTRY_RELEASE, git)
         )
     base = settings.api.base_path
 
@@ -79,7 +82,7 @@ def create_app(settings: Settings | None = None, entitycore: EntityCore | None =
             port, concurrency=settings.render.concurrency, admission=admission
         )
         await anyio.to_thread.run_sync(warm_up)
-        log.info("started", version=package_version(), base_path=base)
+        log.info("started", version=release, commit=settings.commit_sha, base_path=base)
         try:
             yield
         finally:
@@ -123,7 +126,7 @@ def create_app(settings: Settings | None = None, entitycore: EntityCore | None =
         """The deployed release, as entitycore and obi-one answer it."""
         return {
             "app_name": SERVICE,
-            "app_version": settings.app_version or package_version(),
+            "app_version": release,
             "commit_sha": settings.commit_sha,
         }
 
