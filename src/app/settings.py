@@ -245,11 +245,24 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(extra="forbid")
 
     environment: Environment = Environment.Local
+    app_version: str | None = Field(
+        default=None,
+        description="The release tag (release.yml, image build arg); empty: the package version.",
+    )
+    commit_sha: str | None = Field(
+        default=None, description="The commit the image is built from (release.yml)."
+    )
     api: ApiSettings = Field(default_factory=ApiSettings)
     entitycore: EntitycoreSettings = Field(default_factory=EntitycoreSettings)
     render: RenderSettings = Field(default_factory=RenderSettings)
     sentry: SentrySettings = Field(default_factory=SentrySettings)
     log: LogSettings = Field(default_factory=LogSettings)
+
+    @field_validator("app_version", "commit_sha", mode="before")
+    @classmethod
+    def _empty_is_none(cls, value: object) -> object:
+        """A local image build and Compose pass an unset variable as ``""``."""
+        return None if value == "" else value
 
     @model_validator(mode="after")
     def _largest_asset_fits_the_budget(self) -> Self:

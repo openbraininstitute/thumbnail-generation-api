@@ -14,6 +14,7 @@ KEPT = {
     "get_model_trace_preview_api_thumbnail_generation_core_model_trace_preview_get",
     "get_simulation_plot_api_thumbnail_generation_core__simulation_type__preview_get",
     "health_api_thumbnail_generation_health_get",
+    "version_api_thumbnail_generation_version_get",
 }
 ASSET_QUERY = [
     ("header", "project-id"),
