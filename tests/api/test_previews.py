@@ -15,6 +15,7 @@ from tests.support import (
     bearer,
     client,
     same_pixels,
+    settings,
 )
 
 SWC = (DATA / "morphology.swc").read_bytes()
@@ -183,6 +184,17 @@ async def test_health(fake: FakeEntityCore) -> None:
         response = await http.get("/health")
     assert response.json() == {"status": "OK"}
     assert response.headers["x-request-id"]
+
+
+async def test_version(fake: FakeEntityCore) -> None:
+    release = settings().model_copy(update={"app_version": "2026.12.10.1", "commit_sha": "abc123"})
+    async with client(fake, release) as http:
+        response = await http.get("/version")
+    assert response.json() == {
+        "app_name": "thumbnail-generation-api",
+        "app_version": "2026.12.10.1",
+        "commit_sha": "abc123",
+    }
 
 
 async def test_ion_channel_preview_is_the_old_image(fake: FakeEntityCore) -> None:

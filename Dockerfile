@@ -58,6 +58,11 @@ COPY entrypoint.sh /entrypoint.sh
 RUN MPLCONFIGDIR=/var/tmp/build-check python -c "import app.api.app" \
  && python -m app.api.nginx_cors > /tmp/nginx_cors.conf && nginx -t \
  && rm -r /var/tmp/build-check /tmp/nginx_cors.conf /tmp/nginx.pid
+# Set by release.yml, answered by GET /version. Last, so a new release rebuilds no other layer.
+ARG APP_VERSION=
+ARG COMMIT_SHA=
+ENV APP_VERSION=${APP_VERSION} \
+    COMMIT_SHA=${COMMIT_SHA}
 # The ECS task and its load balancer use port 80.
 EXPOSE 80
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \

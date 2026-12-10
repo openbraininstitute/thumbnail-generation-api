@@ -15,6 +15,7 @@ neuroagent-ts AI agent.
 | `GET /core/{single-neuron-simulation,single-neuron-synaptome-simulation}/preview` | JSON | `entity_id`, `asset_id`, `target` (`stimulus`, `simulation`), `w`, `h` (1-4096), `format` |
 | `GET /core/model-trace/preview` | stored PNG | `entity_id` |
 | `GET /health` | | |
+| `GET /version` | | `{"app_name", "app_version", "commit_sha"}`: the release tag and commit |
 
 Every route is also under `BASE_PATH` (`/api/thumbnail-generation` when deployed).
 

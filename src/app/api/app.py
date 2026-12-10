@@ -20,7 +20,7 @@ from app.application.admission import Admission
 from app.application.ports import EntityCore
 from app.application.previews import Previews
 from app.infrastructure.entitycore import HttpEntityCore
-from app.logs import configure_from, get_logger, package_version
+from app.logs import SERVICE, configure_from, get_logger, package_version
 from app.rendering import warm_up
 from app.settings import Settings, get_settings
 
@@ -117,5 +117,14 @@ def create_app(settings: Settings | None = None, entitycore: EntityCore | None =
         """Liveness for the load balancer and the container. No I/O."""
         response.headers["Cache-Control"] = "no-cache"
         return {"status": "OK"}
+
+    @app.get(f"{base}/version", tags=["Health"])
+    async def version() -> dict[str, str | None]:
+        """The deployed release, as entitycore and obi-one answer it."""
+        return {
+            "app_name": SERVICE,
+            "app_version": settings.app_version or package_version(),
+            "commit_sha": settings.commit_sha,
+        }
 
     return app

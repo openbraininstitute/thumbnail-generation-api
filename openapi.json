@@ -1022,6 +1022,39 @@
           }
         }
       }
+    },
+    "/api/thumbnail-generation/version": {
+      "get": {
+        "tags": [
+          "Health"
+        ],
+        "summary": "Version",
+        "description": "The deployed release, as entitycore and obi-one answer it.",
+        "operationId": "version_api_thumbnail_generation_version_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "additionalProperties": {
+                    "anyOf": [
+                      {
+                        "type": "string"
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "type": "object",
+                  "title": "Response Version Api Thumbnail Generation Version Get"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
