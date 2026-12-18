@@ -69,27 +69,40 @@ def _generic_response(h5: h5py.File) -> h5py.Group:
 
 
 def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
+    """Tick positions: on x, round hundreds then the end; on y, five from the min to the max.
+
+    Examples:
+        >>> _ticks(-72.0, -72.0, "y").tolist()
+        [-72.0]
+        >>> len(_ticks(-74.2, -70.6, "y"))  # np.arange gave a 6th tick past the max here
+        5
+    """
     if start == end:
-        return np.array([np.floor(start), np.ceil(end)])
+        return np.unique([np.floor(start), np.ceil(end)])
     if axis == "x":
         xt = np.linspace(start, end, 6)
         return np.concatenate((np.unique(np.round(xt[:-1] / 100) * 100), xt[-1]), axis=None)
-    step = (end - start) / 4
-    return np.arange(start, end + step, step)
+    return np.linspace(start, end, 5)
 
 
 def _labels(ticks: NDArray[Any]) -> list[str]:
-    """Tick labels with the fewest decimals (up to 3) that keep them apart.
+    """Tick labels with the fewest decimals (up to 3) that keep them apart and on their ticks.
+
+    A label may be off its tick by 2% of the axis span: about a pixel on a thumbnail.
 
     Examples:
         >>> _labels(np.array([0.0, 600.0, 1200.0]))
         [' 0', '600', '1200']
         >>> _labels(np.array([-74.2, -73.4, -72.6, -71.8]))
         ['-74.2', '-73.4', '-72.6', '-71.8']
+        >>> _labels(np.array([-73.6, -72.6, -71.6]))  # apart as whole numbers, but 0.4 off
+        ['-73.6', '-72.6', '-71.6']
     """
+    span = np.ptp(ticks)
     for digits in range(3):
         labels = [f"{tick:2.{digits}f}" for tick in ticks]
-        if len(set(labels)) == len(labels):
+        off = np.abs(np.round(ticks, digits) - ticks).max()
+        if len(set(labels)) == len(labels) and off <= 0.02 * span:
             return labels
     return [f"{tick:2.3f}" for tick in ticks]
 
