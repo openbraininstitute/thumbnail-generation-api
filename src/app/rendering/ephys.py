@@ -78,10 +78,13 @@ def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
         5
         >>> _ticks(-72.0003, -71.9997, "y").tolist()  # too narrow for 3 decimals: flat
         [-73.0, -71.0]
+        >>> _ticks(-72.0, -71.99, "y").tolist()
+        [-72.0, -71.0]
         >>> _ticks(0.0, 200.0, "x").tolist()  # no rounded tick on top of the end
         [0.0, 100.0, 200.0]
     """
-    if end - start < 0.01:  # under 0.01, even 3-decimal labels would repeat: draw it flat
+    # 3-decimal labels are up to 0.0005 off: within 2% of the span (see _labels) from 0.025
+    if end - start < 0.025:
         return np.unique([np.floor(start), np.ceil(end)])
     if axis == "x":
         inner = np.unique(np.round(np.linspace(start, end, 6)[:-1] / 100) * 100)
