@@ -84,14 +84,16 @@ def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
         [0.0, 100.0, 200.0]
         >>> _ticks(0.0, 650.0, "x").tolist()  # even steps (rounding each one skipped 200)
         [0.0, 100.0, 200.0, 300.0, 400.0, 500.0, 650.0]
+        >>> _ticks(0.0, 1379.0, "x").tolist()  # 1200 is 13% from the end: "1200" touched "1379"
+        [0.0, 300.0, 600.0, 900.0, 1379.0]
     """
     # 3-decimal labels are up to 0.0005 off: within 2% of the span (see _labels) from 0.025
     if end - start < 0.025:
         return np.unique([np.floor(start), np.ceil(end)])
     if axis == "x":
         step = 100 * max(1, round((end - start) / 500))  # about 5 steps of whole hundreds
-        # no tick within 10% of the end: its label would overlap (or equal) the end's
-        return np.append(np.arange(start, end - 0.1 * (end - start), step), end)
+        # no tick within 15% of the end: its label would touch (or equal) the end's (13% did)
+        return np.append(np.arange(start, end - 0.15 * (end - start), step), end)
     return np.linspace(start, end, 5)
 
 
