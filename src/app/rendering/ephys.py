@@ -105,14 +105,16 @@ def _labels(ticks: NDArray[Any]) -> list[str]:
         ['-74.2', '-73.4', '-72.6', '-71.8']
         >>> _labels(np.array([-73.6, -72.6, -71.6]))  # apart as whole numbers, but 0.4 off
         ['-73.6', '-72.6', '-71.6']
+        >>> _labels(np.array([-0.4, 50.0, 100.0, 150.0, 200.0]))  # no "-0"
+        [' 0', '50', '100', '150', '200']
     """
     span = np.ptp(ticks)
     for digits in range(3):
-        labels = [f"{tick:2.{digits}f}" for tick in ticks]
-        off = np.abs(np.round(ticks, digits) - ticks).max()
-        if len(set(labels)) == len(labels) and off <= 0.02 * span:
+        rounded = np.round(ticks, digits) + 0.0  # -0.0 + 0.0 is 0.0: no "-0" label
+        labels = [f"{tick:2.{digits}f}" for tick in rounded]
+        if len(set(labels)) == len(labels) and np.abs(rounded - ticks).max() <= 0.02 * span:
             return labels
-    return [f"{tick:2.3f}" for tick in ticks]
+    return [f"{tick:2.3f}" for tick in np.round(ticks, 3) + 0.0]
 
 
 def render(content: bytes, spec: RenderSpec) -> bytes:
