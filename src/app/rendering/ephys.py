@@ -135,10 +135,10 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     elif trace.unit == "amperes":
         data *= 1e12
         y_unit = "pA"
-    samples = np.flatnonzero(np.isfinite(data))
-    ensure(samples.size, lambda: unreadable("The trace has no samples"))
+    finite = np.isfinite(data)  # a 1-byte mask, not 8-byte indices: it lives through the plot
+    ensure(finite.any(), lambda: unreadable("The trace has no samples"))
     # Some datasets (VU) pad short sweeps with NaN: end the time axis at the trace's last sample.
-    data = data[: samples[-1] + 1]
+    data = data[: finite.size - int(finite[::-1].argmax())]
     npoints = data.shape[0]
     timestamps = 1000 * np.linspace(0, npoints / trace.rate, npoints)
 
