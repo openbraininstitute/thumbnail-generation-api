@@ -8,10 +8,10 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import ConfigDict
 
-from app.domain.guards import match_error
+from app.domain.guards import ensure, match_error
 from app.domain.preview import RenderSpec
 from app.domain.types import Value
-from app.rendering.common import encode, new_figure, parsed
+from app.rendering.common import encode, new_figure, parsed, unreadable
 from app.rendering.nwb import (
     attribute,
     read_array,
@@ -78,6 +78,22 @@ def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
     return np.arange(start, end + step, step)
 
 
+def _labels(ticks: NDArray[Any]) -> list[str]:
+    """Tick labels with the fewest decimals (up to 3) that keep them apart.
+
+    Examples:
+        >>> _labels(np.array([0.0, 600.0, 1200.0]))
+        [' 0', '600', '1200']
+        >>> _labels(np.array([-74.2, -73.4, -72.6, -71.8]))
+        ['-74.2', '-73.4', '-72.6', '-71.8']
+    """
+    for digits in range(3):
+        labels = [f"{tick:2.{digits}f}" for tick in ticks]
+        if len(set(labels)) == len(labels):
+            return labels
+    return [f"{tick:2.3f}" for tick in ticks]
+
+
 def render(content: bytes, spec: RenderSpec) -> bytes:
     """Draw the response trace in ``content`` (an NWB file).
 
@@ -92,6 +108,10 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     elif trace.unit == "amperes":
         data *= 1e12
         y_unit = "pA"
+    samples = np.flatnonzero(np.isfinite(data))
+    ensure(samples.size, lambda: unreadable("The trace has no samples"))
+    # Some datasets (VU) pad short sweeps with NaN: end the time axis at the trace's last sample.
+    data = data[: samples[-1] + 1]
     npoints = data.shape[0]
     timestamps = 1000 * np.linspace(0, npoints / trace.rate, npoints)
 
@@ -101,8 +121,8 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     ax.set_xlabel("ms", fontsize=FONTSIZE)
     ax.set_ylabel(cast("str", y_unit), fontsize=FONTSIZE)
     ax.xaxis.set_ticks(_ticks(timestamps.min(), timestamps.max(), "x"))
-    ax.set_xticklabels([f"{label:2.0f}" for label in ax.get_xticks()])
-    ax.yaxis.set_ticks(_ticks(data.min(), data.max(), "y"))
-    ax.set_yticklabels([f"{label:2.0f}" for label in ax.get_yticks()])
+    ax.set_xticklabels(_labels(ax.get_xticks()))
+    ax.yaxis.set_ticks(_ticks(np.nanmin(data), np.nanmax(data), "y"))
+    ax.set_yticklabels(_labels(ax.get_yticks()))
     fig.set_layout_engine("tight")
     return encode(fig, spec.dpi, spec.image_format)
