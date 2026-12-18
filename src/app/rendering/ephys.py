@@ -8,10 +8,10 @@ import numpy as np
 from numpy.typing import NDArray
 from pydantic import ConfigDict
 
-from app.domain.guards import match_error
+from app.domain.guards import ensure, match_error
 from app.domain.preview import RenderSpec
 from app.domain.types import Value
-from app.rendering.common import encode, new_figure, parsed
+from app.rendering.common import encode, new_figure, parsed, unreadable
 from app.rendering.nwb import (
     attribute,
     read_array,
@@ -69,13 +69,56 @@ def _generic_response(h5: h5py.File) -> h5py.Group:
 
 
 def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
-    if start == end:
-        return np.array([np.floor(start), np.ceil(end)])
+    """Tick positions: on x, even steps of whole hundreds then the end; on y, five, min to max.
+
+    Examples:
+        >>> _ticks(-72.0, -72.0, "y").tolist()
+        [-72.0]
+        >>> len(_ticks(-74.2, -70.6, "y"))  # np.arange gave a 6th tick past the max here
+        5
+        >>> _ticks(-72.0003, -71.9997, "y").tolist()  # too narrow for 3 decimals: flat
+        [-73.0, -71.0]
+        >>> _ticks(-72.0, -71.99, "y").tolist()
+        [-72.0, -71.0]
+        >>> _ticks(0.0, 200.0, "x").tolist()  # no rounded tick on top of the end
+        [0.0, 100.0, 200.0]
+        >>> _ticks(0.0, 650.0, "x").tolist()  # even steps (rounding each one skipped 200)
+        [0.0, 100.0, 200.0, 300.0, 400.0, 500.0, 650.0]
+        >>> _ticks(0.0, 1379.0, "x").tolist()  # 1200 is 13% from the end: "1200" touched "1379"
+        [0.0, 300.0, 600.0, 900.0, 1379.0]
+    """
+    # 3-decimal labels are up to 0.0005 off: within 2% of the span (see _labels) from 0.025
+    if end - start < 0.025:
+        return np.unique([np.floor(start), np.ceil(end)])
     if axis == "x":
-        xt = np.linspace(start, end, 6)
-        return np.concatenate((np.unique(np.round(xt[:-1] / 100) * 100), xt[-1]), axis=None)
-    step = (end - start) / 4
-    return np.arange(start, end + step, step)
+        step = 100 * max(1, round((end - start) / 500))  # about 5 steps of whole hundreds
+        # no tick within 15% of the end: its label would touch (or equal) the end's (13% did)
+        return np.append(np.arange(start, end - 0.15 * (end - start), step), end)
+    return np.linspace(start, end, 5)
+
+
+def _labels(ticks: NDArray[Any]) -> list[str]:
+    """Tick labels with the fewest decimals (up to 3) that keep them apart and on their ticks.
+
+    A label may be off its tick by 2% of the axis span: about a pixel on a thumbnail.
+
+    Examples:
+        >>> _labels(np.array([0.0, 600.0, 1200.0]))
+        [' 0', '600', '1200']
+        >>> _labels(np.array([-74.2, -73.4, -72.6, -71.8]))
+        ['-74.2', '-73.4', '-72.6', '-71.8']
+        >>> _labels(np.array([-73.6, -72.6, -71.6]))  # apart as whole numbers, but 0.4 off
+        ['-73.6', '-72.6', '-71.6']
+        >>> _labels(np.array([-0.4, 50.0, 100.0, 150.0, 200.0]))  # no "-0"
+        [' 0', '50', '100', '150', '200']
+    """
+    span = np.ptp(ticks)
+    for digits in range(3):
+        rounded = np.round(ticks, digits) + 0.0  # -0.0 + 0.0 is 0.0: no "-0" label
+        labels = [f"{tick:2.{digits}f}" for tick in rounded]
+        if len(set(labels)) == len(labels) and np.abs(rounded - ticks).max() <= 0.02 * span:
+            return labels
+    return [f"{tick:2.3f}" for tick in np.round(ticks, 3) + 0.0]
 
 
 def render(content: bytes, spec: RenderSpec) -> bytes:
@@ -92,6 +135,10 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     elif trace.unit == "amperes":
         data *= 1e12
         y_unit = "pA"
+    finite = np.isfinite(data)  # a 1-byte mask, not 8-byte indices: it lives through the plot
+    ensure(finite.any(), lambda: unreadable("The trace has no samples"))
+    # Some datasets (VU) pad short sweeps with NaN: end the time axis at the trace's last sample.
+    data = data[: finite.size - int(finite[::-1].argmax())]
     npoints = data.shape[0]
     timestamps = 1000 * np.linspace(0, npoints / trace.rate, npoints)
 
@@ -101,8 +148,8 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     ax.set_xlabel("ms", fontsize=FONTSIZE)
     ax.set_ylabel(cast("str", y_unit), fontsize=FONTSIZE)
     ax.xaxis.set_ticks(_ticks(timestamps.min(), timestamps.max(), "x"))
-    ax.set_xticklabels([f"{label:2.0f}" for label in ax.get_xticks()])
-    ax.yaxis.set_ticks(_ticks(data.min(), data.max(), "y"))
-    ax.set_yticklabels([f"{label:2.0f}" for label in ax.get_yticks()])
+    ax.set_xticklabels(_labels(ax.get_xticks()))
+    ax.yaxis.set_ticks(_ticks(np.nanmin(data), np.nanmax(data), "y"))
+    ax.set_yticklabels(_labels(ax.get_yticks()))
     fig.set_layout_engine("tight")
     return encode(fig, spec.dpi, spec.image_format)
