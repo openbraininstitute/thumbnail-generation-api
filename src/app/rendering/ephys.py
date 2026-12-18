@@ -76,12 +76,17 @@ def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
         [-72.0]
         >>> len(_ticks(-74.2, -70.6, "y"))  # np.arange gave a 6th tick past the max here
         5
+        >>> _ticks(-72.0003, -71.9997, "y").tolist()  # too narrow for 3 decimals: flat
+        [-73.0, -71.0]
+        >>> _ticks(0.0, 200.0, "x").tolist()  # no rounded tick on top of the end
+        [0.0, 100.0, 200.0]
     """
-    if start == end:
+    if end - start < 0.01:  # under 0.01, even 3-decimal labels would repeat: draw it flat
         return np.unique([np.floor(start), np.ceil(end)])
     if axis == "x":
-        xt = np.linspace(start, end, 6)
-        return np.concatenate((np.unique(np.round(xt[:-1] / 100) * 100), xt[-1]), axis=None)
+        inner = np.unique(np.round(np.linspace(start, end, 6)[:-1] / 100) * 100)
+        # a rounded tick within 10% of the end would overlap (or equal) the end's label
+        return np.append(inner[inner < end - 0.1 * (end - start)], end)
     return np.linspace(start, end, 5)
 
 
