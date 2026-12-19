@@ -22,6 +22,10 @@ from app.rendering.nwb import (
 
 FIGSIZE = (6, 4)
 FONTSIZE = 16
+# Points drawn at most. matplotlib costs ~90 B per point (3 GB for a 32M-sample sweep); an image is
+# at most 3600 px wide (6 in x 600 dpi), so more points add memory, not pixels. Real sweeps (12k-30k
+# samples) stay under it and are drawn as they are.
+MAX_POINTS = 100_000
 
 
 class Trace(Value):
@@ -97,6 +101,31 @@ def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
     return np.linspace(start, end, 5)
 
 
+def _thin(data: NDArray[Any], points: int) -> tuple[NDArray[Any], NDArray[Any]]:
+    """Sample indices and values to draw: all, or each bin's min and max (min-max decimation).
+
+    Bins are far narrower than a pixel, so the line covers the same pixels; the trace's min, max,
+    first and last sample are kept, so the axes do not change.
+
+    Examples:
+        >>> index, values = _thin(np.array([0.0, 5.0, 1.0, 4.0, 2.0, 3.0]), points=4)
+        >>> index.tolist(), values.tolist()
+        ([0, 2, 3, 5], [0.0, 5.0, 2.0, 4.0])
+        >>> nan = np.nan  # skipped in a bin; a bin of only NaN stays a gap
+        >>> _thin(np.array([0.0, nan, nan, nan, nan, 9.0, 3.0, 4.0]), points=6)[1].tolist()
+        [0.0, 0.0, nan, nan, 3.0, 9.0]
+        >>> _thin(np.array([1.0, 2.0]), points=4)[1].tolist()  # short: as it is
+        [1.0, 2.0]
+    """
+    if data.size <= points:
+        return np.arange(data.size), data
+    starts = np.linspace(0, data.size, points // 2, endpoint=False).astype(np.intp)
+    index = np.column_stack([starts, np.append(starts[1:], data.size) - 1]).ravel()
+    # fmin/fmax skip NaN, so the y range stays exact; a bin of only NaN stays a gap
+    values = np.column_stack([np.fmin.reduceat(data, starts), np.fmax.reduceat(data, starts)])
+    return index, values.ravel()
+
+
 def _labels(ticks: NDArray[Any]) -> list[str]:
     """Tick labels with the fewest decimals (up to 3) that keep them apart and on their ticks.
 
@@ -140,7 +169,12 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     # Some datasets (VU) pad short sweeps with NaN: end the time axis at the trace's last sample.
     data = data[: finite.size - int(finite[::-1].argmax())]
     npoints = data.shape[0]
-    timestamps = 1000 * np.linspace(0, npoints / trace.rate, npoints)
+    index, data = _thin(data, MAX_POINTS)
+    # np.linspace(0, duration, npoints)[index] bit for bit (as its pixels), without its 8 B a sample
+    duration = npoints / trace.rate
+    seconds = index * (duration / max(npoints - 1, 1))
+    seconds[-1] = duration if npoints > 1 else 0.0  # linspace ends exactly on its stop
+    timestamps = 1000 * seconds
 
     fig, ax = new_figure(figsize=FIGSIZE)
     ax.tick_params(labelsize=FONTSIZE)
