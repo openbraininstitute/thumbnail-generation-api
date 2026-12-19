@@ -9,7 +9,8 @@ from PIL import Image as PILImage
 
 from app.domain.errors import DomainError, ErrorCode
 from app.domain.preview import EntityRoute, RenderSpec
-from app.rendering import RENDERERS, ephys
+from app.rendering import ephys
+from app.rendering.registry import RENDERERS
 
 from tests.support import same_pixels
 

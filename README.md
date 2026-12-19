@@ -144,7 +144,11 @@ hit:   cache;desc="HIT"
 ```
 
 `queue`: waiting for a download slot and memory. `download`: the file. `render_wait`: waiting
-for a render slot (high when the process is busy). `render`: the drawing alone. `app`: the whole
+for a render slot (high when the process is busy). `render`: the drawing alone. An NWB file over
+`ENTITY_CORE_MAX_ASSET_BYTES` has no `download`: it is drawn in a worker process, one at a time,
+which reads only the parts it draws with range requests. Its `render_wait` is the wait for that
+worker, and its `render` includes the requests (and about 1.3 s to start the worker when none
+was used in the last 5 minutes). `app`: the whole
 request in the app. A miss has no `meta`: it reuses the access check's plan. The request log line
 carries the same phases (`render_wait_ms`, `render_ms`...). The check's own line (`/_access`, at
 INFO) has `meta_ms`, entitycore's time alone. nginx's `access_rt` also counts the app's time.
@@ -169,7 +173,7 @@ INFO) has `meta_ms`, entitycore's time alone. nginx's `access_rt` also counts th
 | 404 | `NOT_FOUND` | no such route |
 | 409 | `ASSET_NOT_READY` | the asset is still uploading: try again later |
 | 422 | `BAD_USER_INPUT` | a query, path or header value was refused (`errors` lists them) |
-| 422 | `ASSET_TOO_LARGE` | over `ENTITY_CORE_MAX_ASSET_BYTES` |
+| 422 | `ASSET_TOO_LARGE` | over `ENTITY_CORE_MAX_ASSET_BYTES` (an NWB file: only if storage ignores `Range`), or a dataset over 256 MiB once decoded |
 | 422 | `ASSET_UNREADABLE` | not the SWC, NWB or JSON the renderer reads |
 | 500 | `INTERNAL` | a crash (the raw error is logged, never sent) |
 | 503 | `ENTITYCORE_UNAVAILABLE` | entitycore timeout, network error, 5xx or 429: try again later |
@@ -257,7 +261,9 @@ curl -i "http://127.0.0.1:8003/core/cell-morphology/preview?entity_id=$ENTITY_ID
   and `production.tfvars`.
 - **Size:** a 2 vCPU / 4 GiB task, the whole of it for the container: nginx and 2 app processes,
   one per vCPU. `RENDER_MEMORY_BYTES` is set for 4 GiB there (the largest asset follows it: a
-  third of it); the defaults in [.env.example](.env.example) are for 2 GiB.
+  third of it); the defaults in [.env.example](.env.example) are for 2 GiB. Each app process may
+  also run one worker process for NWB files over that limit: 118-144 MiB after a drawing (macOS,
+  measured), kept 5 minutes after its last file.
 - **A new setting:** add it to `settings.py`, `.env.example` (a test checks the two match) and the
   infra `container.tf`.
 
@@ -277,7 +283,7 @@ src/app/
   api/             routes, RFC 9457 problems, request log, app factory (granian runs create_app)
   application/     preview use cases (plan, draw), the entitycore port
   domain/          values (RenderSpec, Asset, Caller), error codes, guards
-  rendering/       one module per asset type; RENDERERS maps an entity type to its renderer
+  rendering/       one module per asset type; registry.RENDERERS maps an entity type to its renderer
   infrastructure/  entitycore over HTTP
   settings.py      typed settings, one group per topic
   logs.py          structlog, one JSON line per event

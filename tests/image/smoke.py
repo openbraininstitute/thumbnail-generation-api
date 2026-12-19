@@ -11,7 +11,7 @@ import numpy as np
 from PIL import Image
 
 from app.domain.preview import EntityRoute, ImageFormat, RenderSpec
-from app.rendering import RENDERERS
+from app.rendering.registry import RENDERERS
 
 ROOT = Path(sys.argv[1])
 CASES = {

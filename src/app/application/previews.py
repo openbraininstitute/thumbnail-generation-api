@@ -10,7 +10,8 @@ from app.application.admission import Admission
 from app.application.ports import EntityCore
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.domain.types import Value
-from app.rendering import RENDERERS, Render
+from app.rendering.nwb import RangedRender
+from app.rendering.registry import RANGED, RENDERERS, Render
 from app.timing import phase, record
 
 
@@ -57,9 +58,23 @@ def _timed(render: Render, content: bytes, spec: RenderSpec, queued: float) -> b
 class Previews:
     """The preview use cases over one entitycore port."""
 
-    def __init__(self, entitycore: EntityCore, *, concurrency: int, admission: Admission) -> None:
-        """``concurrency``: renders at once; ``admission``: memory and downloads in flight."""
+    def __init__(
+        self,
+        entitycore: EntityCore,
+        *,
+        concurrency: int,
+        admission: Admission,
+        download_limit: int,
+    ) -> None:
+        """``concurrency``: renders at once; ``admission``: memory and downloads in flight.
+
+        ``download_limit``: a larger NWB file is read in place, with range requests. Not a
+        smaller one: one download is faster than its 5-16 round trips (0.05 s against 0.15-0.5 s
+        at 20 ms each, measured).
+        """
         self._entitycore = entitycore
+        self._download_limit = download_limit
+        self._in_place = anyio.CapacityLimiter(1)
         self._limiter = anyio.CapacityLimiter(concurrency)
         self._admission = admission
 
@@ -103,6 +118,9 @@ class Previews:
         Raises:
             DomainError: Download refused or too large, file unreadable.
         """
+        ranged = RANGED.get(plan.route)
+        if ranged is not None and plan.asset.size > self._download_limit:
+            return await self._drawn_in_place(caller, plan, ranged)
         async with self._admission.drawing(plan.asset.size):  # records "queue"
             with phase("download"):
                 content = await self._entitycore.content(
@@ -114,3 +132,19 @@ class Previews:
             return await anyio.to_thread.run_sync(
                 _timed, render, content, plan.spec, time.perf_counter(), limiter=self._limiter
             )
+
+    async def _drawn_in_place(self, caller: Caller, plan: Plan, render: RangedRender) -> bytes:
+        """A file over the download limit, read in place in a worker process (``render``).
+
+        One at a time: a worker process uses 118-144 MiB after a drawing (macOS, measured), and
+        anyio keeps it 5 minutes for the next file. A queued drawing waits before admission, so it
+        holds no download slot that a small file needs.
+        """
+        queued = time.perf_counter()
+        async with self._in_place:
+            record("render_wait", queued)
+            async with self._admission.drawing(plan.asset.size, in_place=True):
+                with phase("render"):
+                    return await self._entitycore.drawn_in_place(
+                        caller, plan.route, plan.entity_id, plan.asset, render, plan.spec
+                    )

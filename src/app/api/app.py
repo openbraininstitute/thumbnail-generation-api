@@ -21,7 +21,7 @@ from app.application.ports import EntityCore
 from app.application.previews import Previews
 from app.infrastructure.entitycore import HttpEntityCore
 from app.logs import SERVICE, configure_from, get_logger, package_version
-from app.rendering import warm_up
+from app.rendering.registry import RANGED, warm_up
 from app.settings import Settings, get_settings
 
 log = get_logger("api")
@@ -74,12 +74,16 @@ def create_app(settings: Settings | None = None, entitycore: EntityCore | None =
             base_url=settings.entitycore.uri,
             max_asset_bytes=settings.max_asset_bytes,
             download_seconds=settings.entitycore.download_seconds,
+            ranged=frozenset(RANGED),
         )
         admission = Admission(
             memory_bytes=settings.render.memory_bytes, downloads=settings.render.downloads
         )
         app.state.previews = Previews(
-            port, concurrency=settings.render.concurrency, admission=admission
+            port,
+            concurrency=settings.render.concurrency,
+            admission=admission,
+            download_limit=settings.max_asset_bytes,
         )
         await anyio.to_thread.run_sync(warm_up)
         log.info("started", version=release, commit=settings.commit_sha, base_path=base)

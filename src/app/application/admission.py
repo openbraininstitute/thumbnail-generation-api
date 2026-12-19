@@ -16,6 +16,9 @@ from app.timing import record
 # Peak bytes per file byte: file + parsed data + figure.
 # ponytail: one factor for all types; measure per renderer if the budget is off.
 MEMORY_FACTOR = 3
+# A file read in place (range requests): the block cache, one sweep, h5py. Measured 42 MiB on a
+# 288 MB file of 400 sweeps, 33 MiB on 33 MB; the file's size barely matters, so no factor.
+IN_PLACE_BYTES = 64 * 1024 * 1024
 
 
 class Admission:
@@ -46,9 +49,13 @@ class Admission:
         return self._in_use
 
     @asynccontextmanager
-    async def drawing(self, file_size: int) -> AsyncGenerator[None]:
-        """Wait for a download slot and budget for ``file_size`` bytes (timed as ``queue``)."""
-        cost = min(file_size * MEMORY_FACTOR, self._budget)  # larger than the budget: runs alone
+    async def drawing(self, file_size: int, *, in_place: bool = False) -> AsyncGenerator[None]:
+        """Wait for a download slot and budget for ``file_size`` bytes (timed as ``queue``).
+
+        ``in_place``: the file is read with range requests, not loaded: :data:`IN_PLACE_BYTES`.
+        """
+        need = IN_PLACE_BYTES if in_place else file_size * MEMORY_FACTOR
+        cost = min(need, self._budget)  # larger than the budget: runs alone
         started = time.perf_counter()
         async with self._slots:
             ticket = object()

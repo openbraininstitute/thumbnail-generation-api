@@ -7,50 +7,25 @@ Its 4xx keep their meaning; a timeout, network error, 429 or 5xx is ``ENTITYCORE
 import asyncio
 import time
 from collections.abc import Callable, Mapping
-from http import HTTPStatus
 from typing import Any
 from uuid import UUID
 
+import anyio.to_process
 import httpx2
 
-from app.domain.errors import DomainError, ErrorCode
+from app.domain.errors import ErrorCode
 from app.domain.guards import ensure, match_error, require
-from app.domain.preview import Asset, Caller, EntityRoute
+from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
+from app.infrastructure import ranges
+from app.infrastructure.errors import refused, unavailable
 from app.logs import get_logger
+from app.rendering.nwb import RangedRender
 
 log = get_logger("http.entitycore")
 
 THUMBNAIL_VALIDATION = "thumbnail"  # validation result holding a model's trace
 MODEL_TRACE_MEDIA_TYPE = "image/png"
 REDIRECTS = frozenset({301, 302, 303, 307, 308})
-
-
-def refused(status: int, not_found: ErrorCode, what: str) -> DomainError:
-    """The error of a non-2xx entitycore answer.
-
-    Examples:
-        >>> refused(404, ErrorCode.AssetNotFound, "Asset").code.value
-        'ASSET_NOT_FOUND'
-        >>> refused(503, ErrorCode.AssetNotFound, "Asset").code.value
-        'ENTITYCORE_UNAVAILABLE'
-    """
-    table: dict[int, tuple[ErrorCode, str]] = {
-        HTTPStatus.UNAUTHORIZED: (ErrorCode.Unauthenticated, "The token was refused"),
-        HTTPStatus.FORBIDDEN: (ErrorCode.Forbidden, f"{what} may not be read"),
-        HTTPStatus.NOT_FOUND: (not_found, f"{what} not found or not readable"),
-        HTTPStatus.CONFLICT: (ErrorCode.AssetNotReady, f"{what} is still being uploaded"),
-        HTTPStatus.BAD_REQUEST: (ErrorCode.BadUserInput, "entitycore refused the request"),
-        HTTPStatus.UNPROCESSABLE_ENTITY: (ErrorCode.BadUserInput, "entitycore refused the request"),
-    }
-    code, message = table.get(
-        status, (ErrorCode.EntitycoreUnavailable, "entitycore is not available")
-    )
-    return DomainError(code, message, upstream_status=status)
-
-
-def unavailable(_: Exception) -> DomainError:
-    """A network failure or an answer this adapter cannot read."""
-    return DomainError(ErrorCode.EntitycoreUnavailable, "entitycore is not available")
 
 
 def asset_of(row: Mapping[str, Any]) -> Asset:
@@ -75,7 +50,10 @@ class HttpEntityCore:
         client: The process's HTTP client (the caller owns and closes it).
         base_url: Root of the entitycore API.
         max_asset_bytes: Largest asset downloaded.
-        download_seconds: Deadline of one whole download (httpx's timeout is per read).
+        download_seconds: Deadline of one whole download (httpx's timeout is per read), and of
+            one drawing in place.
+        ranged: Routes drawn in place (:meth:`drawn_in_place`): no size limit, as a file is not
+            loaded whole.
     """
 
     def __init__(
@@ -85,8 +63,10 @@ class HttpEntityCore:
         base_url: str,
         max_asset_bytes: int,
         download_seconds: float = 60.0,
+        ranged: frozenset[EntityRoute] = frozenset(),
     ) -> None:
         """Store the configuration."""
+        self._ranged = ranged
         self._client = client
         self._base = base_url.rstrip("/")
         self._max = max_asset_bytes
@@ -98,12 +78,50 @@ class HttpEntityCore:
         """The asset's metadata (size, sha256), read with the caller's token.
 
         Raises:
-            DomainError: ``ASSET_TOO_LARGE`` over the limit, before it waits for memory.
+            DomainError: ``ASSET_TOO_LARGE`` over the limit, before it waits for memory (not for
+                a ranged route: :meth:`content` checks it if storage ignores ranges).
         """
         row = await self._json(caller, f"/{route}/{entity_id}/assets/{asset_id}", what="Asset")
         asset = self._parsed(lambda: asset_of(row))
-        self._within_limit(asset.size)
+        if route not in self._ranged:
+            self._within_limit(asset.size)
         return asset
+
+    async def drawn_in_place(
+        self,
+        caller: Caller,
+        route: EntityRoute,
+        entity_id: UUID,
+        asset: Asset,
+        render: RangedRender,
+        spec: RenderSpec,
+    ) -> bytes:
+        """``render`` of the asset, read with range requests in a worker process (no size limit).
+
+        The worker is killed past the download deadline, or when the caller goes away.
+
+        Raises:
+            DomainError: ``CONTENT_EMPTY`` for no bytes; ``ASSET_TOO_LARGE`` if storage sends only
+                whole files; entitycore or storage refused; ``ENTITYCORE_UNAVAILABLE`` on a
+                network error or past the deadline; the renderer's.
+        """
+        ensure(asset.size > 0, ErrorCode.ContentEmpty, "The asset has no content")
+        location = await self._location(caller, route, entity_id, asset)
+        try:
+            async with asyncio.timeout(self._deadline):
+                image, requests, fetched = await anyio.to_process.run_sync(
+                    ranges.draw,
+                    render,
+                    location,
+                    asset.size,
+                    spec,
+                    self._deadline,
+                    cancellable=True,
+                )
+        except TimeoutError as error:
+            match_error(error, {TimeoutError: unavailable})
+        log.debug("drawn in place", requests=requests, fetched=fetched, size=asset.size)
+        return image
 
     async def content(
         self, caller: Caller, route: EntityRoute, entity_id: UUID, asset: Asset
@@ -115,17 +133,7 @@ class HttpEntityCore:
                 while reading); ``CONTENT_EMPTY`` for no bytes.
         """
         self._within_limit(asset.size)
-        path = f"/{route}/{entity_id}/assets/{asset.id}/download"
-        response = await self._send(caller, path)
-        if response.status_code not in REDIRECTS:
-            raise refused(response.status_code, ErrorCode.AssetNotFound, "Asset")
-        location = require(
-            response.headers.get("location"), ErrorCode.ContentEmpty, "No download location"
-        )
-        # Follow only a web URL, never file:// or similar.
-        ensure(
-            location.startswith(("https://", "http://")), lambda: unavailable(ValueError(location))
-        )
+        location = await self._location(caller, route, entity_id, asset)
         chunks: list[bytes] = []
         total = 0
         try:
@@ -145,6 +153,23 @@ class HttpEntityCore:
             match_error(error, {httpx2.HTTPError: unavailable, TimeoutError: unavailable})
         ensure(total > 0, ErrorCode.ContentEmpty, "The asset has no content")
         return b"".join(chunks)
+
+    async def _location(
+        self, caller: Caller, route: EntityRoute, entity_id: UUID, asset: Asset
+    ) -> str:
+        """The presigned storage URL that entitycore redirects the download to."""
+        path = f"/{route}/{entity_id}/assets/{asset.id}/download"
+        response = await self._send(caller, path)
+        if response.status_code not in REDIRECTS:
+            raise refused(response.status_code, ErrorCode.AssetNotFound, "Asset")
+        location = require(
+            response.headers.get("location"), ErrorCode.ContentEmpty, "No download location"
+        )
+        # Follow only a web URL, never file:// or similar.
+        ensure(
+            location.startswith(("https://", "http://")), lambda: unavailable(ValueError(location))
+        )
+        return location
 
     async def model_trace(self, caller: Caller, entity_id: UUID) -> tuple[UUID, Asset]:
         """The latest ``thumbnail`` validation result of ``entity_id`` and its PNG asset."""
