@@ -21,7 +21,7 @@ from app.application.ports import EntityCore
 from app.application.previews import Previews
 from app.infrastructure.entitycore import HttpEntityCore
 from app.logs import SERVICE, configure_from, get_logger, package_version
-from app.rendering import RANGED, warm_up
+from app.rendering.registry import RANGED, warm_up
 from app.settings import Settings, get_settings
 
 log = get_logger("api")

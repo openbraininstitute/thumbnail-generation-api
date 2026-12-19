@@ -15,7 +15,7 @@ from app.domain.errors import DomainError, ErrorCode
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.infrastructure import ranges
 from app.infrastructure.entitycore import HttpEntityCore
-from app.rendering import RANGED, RENDERERS
+from app.rendering.registry import RANGED, RENDERERS
 
 from tests.support import DATA, same_pixels
 

@@ -14,7 +14,7 @@ from PIL import Image as PILImage
 from app.api.app import create_app
 from app.domain.errors import DomainError, ErrorCode
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
-from app.rendering import RangedRender
+from app.rendering.nwb import RangedRender
 from app.settings import ApiSettings, EntitycoreSettings, RenderSettings, Settings
 
 DATA = Path(__file__).parent / "fixtures" / "data"

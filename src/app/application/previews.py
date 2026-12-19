@@ -10,7 +10,8 @@ from app.application.admission import Admission
 from app.application.ports import EntityCore
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.domain.types import Value
-from app.rendering import RANGED, RENDERERS, RangedRender, Render
+from app.rendering.nwb import RangedRender
+from app.rendering.registry import RANGED, RENDERERS, Render
 from app.timing import phase, record
 
 
@@ -135,7 +136,7 @@ class Previews:
     async def _drawn_in_place(self, caller: Caller, plan: Plan, render: RangedRender) -> bytes:
         """A file over the download limit, read in place in a worker process (``render``).
 
-        One at a time: a worker process holds its own libraries (146 MiB on macOS, measured), and
+        One at a time: a worker process uses 118-144 MiB after a drawing (macOS, measured), and
         anyio keeps it 5 minutes for the next file. A queued drawing waits before admission, so it
         holds no download slot that a small file needs.
         """

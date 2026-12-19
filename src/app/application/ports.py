@@ -4,7 +4,7 @@ from typing import Protocol
 from uuid import UUID
 
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
-from app.rendering import RangedRender
+from app.rendering.nwb import RangedRender
 
 
 class EntityCore(Protocol):

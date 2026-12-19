@@ -25,7 +25,7 @@ from app.domain.errors import ErrorCode
 from app.domain.guards import ensure, match_error, require
 from app.domain.preview import RenderSpec
 from app.infrastructure.errors import refused, unavailable
-from app.rendering import RangedRender
+from app.rendering.nwb import RangedRender
 
 BLOCK = 64 * 1024  # metadata pieces are small: larger blocks fetch more bytes, not fewer times
 BLOCKS = 8
@@ -172,7 +172,7 @@ def draw(
     """In a worker process: ``render`` the file at ``url``, read with range requests.
 
     Args:
-        render: A renderer that reads a file in place (:data:`app.rendering.RANGED`).
+        render: A renderer that reads a file in place (:data:`app.rendering.registry.RANGED`).
         url: The presigned storage URL.
         size: The file's size.
         spec: The drawing parameters.

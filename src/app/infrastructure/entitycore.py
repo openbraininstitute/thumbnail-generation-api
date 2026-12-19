@@ -19,7 +19,7 @@ from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.infrastructure import ranges
 from app.infrastructure.errors import refused, unavailable
 from app.logs import get_logger
-from app.rendering import RangedRender
+from app.rendering.nwb import RangedRender
 
 log = get_logger("http.entitycore")
 

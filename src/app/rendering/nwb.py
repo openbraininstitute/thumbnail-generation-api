@@ -5,6 +5,7 @@ A missing element is ``ASSET_UNREADABLE``.
 
 import io
 import re
+from collections.abc import Callable
 from typing import cast
 
 import h5py
@@ -12,6 +13,7 @@ import numpy as np
 
 from app.domain.errors import ErrorCode
 from app.domain.guards import ensure, match_error
+from app.domain.preview import RenderSpec
 from app.rendering.common import unreadable
 
 PREFERRED_PROTOCOLS = ("IDRest", "APWaveform", "IDThres")
@@ -21,6 +23,8 @@ MAX_DECODED_BYTES = 256 * 1024 * 1024
 RESPONSE_PREFIXES = ("ic_", "vcs_", "ccs_")
 
 type Source = bytes | io.IOBase
+# A renderer that reads a file in place (range requests) as well as bytes.
+type RangedRender = Callable[[Source, RenderSpec], bytes]
 
 
 def opened(content: Source) -> h5py.File:

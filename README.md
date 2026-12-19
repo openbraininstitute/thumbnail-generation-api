@@ -262,7 +262,7 @@ curl -i "http://127.0.0.1:8003/core/cell-morphology/preview?entity_id=$ENTITY_ID
 - **Size:** a 2 vCPU / 4 GiB task, the whole of it for the container: nginx and 2 app processes,
   one per vCPU. `RENDER_MEMORY_BYTES` is set for 4 GiB there (the largest asset follows it: a
   third of it); the defaults in [.env.example](.env.example) are for 2 GiB. Each app process may
-  also run one worker process for NWB files over that limit: about 150 MiB of libraries (macOS,
+  also run one worker process for NWB files over that limit: 118-144 MiB after a drawing (macOS,
   measured), kept 5 minutes after its last file.
 - **A new setting:** add it to `settings.py`, `.env.example` (a test checks the two match) and the
   infra `container.tf`.
@@ -283,7 +283,7 @@ src/app/
   api/             routes, RFC 9457 problems, request log, app factory (granian runs create_app)
   application/     preview use cases (plan, draw), the entitycore port
   domain/          values (RenderSpec, Asset, Caller), error codes, guards
-  rendering/       one module per asset type; RENDERERS maps an entity type to its renderer
+  rendering/       one module per asset type; registry.RENDERERS maps an entity type to its renderer
   infrastructure/  entitycore over HTTP
   settings.py      typed settings, one group per topic
   logs.py          structlog, one JSON line per event
