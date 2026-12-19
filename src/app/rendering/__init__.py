@@ -6,10 +6,11 @@ A new entity type is one module and one line in :data:`RENDERERS`. Model traces 
 from collections.abc import Callable, Mapping
 
 from app.domain.preview import EntityRoute, ImageFormat, RenderSpec
-from app.rendering import ephys, ion_channel, morphology, simulation
+from app.rendering import ephys, ion_channel, morphology, nwb, simulation
 from app.rendering.common import encode, new_figure
 
 type Render = Callable[[bytes, RenderSpec], bytes]
+type RangedRender = Callable[[nwb.Source, RenderSpec], bytes]
 
 RENDERERS: Mapping[EntityRoute, Render] = {
     EntityRoute.CellMorphology: morphology.render,
@@ -17,6 +18,13 @@ RENDERERS: Mapping[EntityRoute, Render] = {
     EntityRoute.IonChannelRecording: ion_channel.render,
     EntityRoute.SingleNeuronSimulation: simulation.render,
     EntityRoute.SingleNeuronSynaptomeSimulation: simulation.render,
+}
+
+
+# NWB renderers read only the groups and the dataset they draw: they open a ranged file in place.
+RANGED: Mapping[EntityRoute, RangedRender] = {
+    EntityRoute.ElectricalCellRecording: ephys.render,
+    EntityRoute.IonChannelRecording: ion_channel.render,
 }
 
 

@@ -176,8 +176,9 @@ class EntitycoreSettings(BaseSettings):
     max_asset_bytes: int | None = Field(
         default=None,
         gt=0,
-        description="Largest asset drawn (ASSET_TOO_LARGE above); default and maximum: "
-        "RENDER_MEMORY_BYTES / 3, what one drawing of it needs.",
+        description="Largest asset downloaded whole (ASSET_TOO_LARGE above; a larger NWB file is "
+        "read with range requests); default and maximum: RENDER_MEMORY_BYTES / 3, what one "
+        "drawing of it needs.",
     )
 
     @field_validator("max_asset_bytes", mode="before")

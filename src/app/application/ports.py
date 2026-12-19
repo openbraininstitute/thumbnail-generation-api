@@ -1,5 +1,6 @@
 """The entitycore port (Ports and Adapters); ``infrastructure/entitycore.py`` implements it."""
 
+import io
 from typing import Protocol
 from uuid import UUID
 
@@ -23,6 +24,12 @@ class EntityCore(Protocol):
         self, caller: Caller, route: EntityRoute, entity_id: UUID, asset: Asset
     ) -> bytes:
         """The asset's bytes (``ASSET_TOO_LARGE`` over the limit, ``CONTENT_EMPTY`` if none)."""
+        ...
+
+    async def reader(
+        self, caller: Caller, route: EntityRoute, entity_id: UUID, asset: Asset
+    ) -> io.IOBase | None:
+        """The asset as a file read in place (no size limit); ``None`` if storage cannot."""
         ...
 
     async def model_trace(self, caller: Caller, entity_id: UUID) -> tuple[UUID, Asset]:

@@ -1,6 +1,7 @@
 """Preview use cases: ``plan`` reads the asset's metadata (ETag, size); ``draw`` renders it."""
 
 import time
+from collections.abc import Callable
 from uuid import UUID
 
 import anyio
@@ -10,7 +11,7 @@ from app.application.admission import Admission
 from app.application.ports import EntityCore
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.domain.types import Value
-from app.rendering import RENDERERS, Render
+from app.rendering import RANGED, RENDERERS
 from app.timing import phase, record
 
 
@@ -47,8 +48,13 @@ class Plan(Value):
         return f'"{self.key}"'
 
 
-def _timed(render: Render, content: bytes, spec: RenderSpec, queued: float) -> bytes:
-    """Run ``render``, timing the wait for a slot (``render_wait``) and the drawing (``render``)."""
+def _timed[S](
+    render: Callable[[S, RenderSpec], bytes], content: S, spec: RenderSpec, queued: float
+) -> bytes:
+    """Run ``render``, timing the wait for a slot (``render_wait``) and the drawing (``render``).
+
+    The drawing of a ranged file includes its range requests.
+    """
     record("render_wait", queued)
     with phase("render"):
         return render(content, spec)
@@ -57,9 +63,22 @@ def _timed(render: Render, content: bytes, spec: RenderSpec, queued: float) -> b
 class Previews:
     """The preview use cases over one entitycore port."""
 
-    def __init__(self, entitycore: EntityCore, *, concurrency: int, admission: Admission) -> None:
-        """``concurrency``: renders at once; ``admission``: memory and downloads in flight."""
+    def __init__(
+        self,
+        entitycore: EntityCore,
+        *,
+        concurrency: int,
+        admission: Admission,
+        download_limit: int,
+    ) -> None:
+        """``concurrency``: renders at once; ``admission``: memory and downloads in flight.
+
+        ``download_limit``: a larger NWB file is read in place, with range requests. Not a
+        smaller one: one download is faster than its 5-16 round trips (0.05 s against 0.15-0.5 s
+        at 20 ms each, measured).
+        """
         self._entitycore = entitycore
+        self._download_limit = download_limit
         self._limiter = anyio.CapacityLimiter(concurrency)
         self._admission = admission
 
@@ -103,7 +122,26 @@ class Previews:
         Raises:
             DomainError: Download refused or too large, file unreadable.
         """
-        async with self._admission.drawing(plan.asset.size):  # records "queue"
+        large = plan.asset.size > self._download_limit
+        ranged = RANGED.get(plan.route) if large else None
+        # records "queue"
+        async with self._admission.drawing(plan.asset.size, in_place=ranged is not None):
+            if ranged is not None:
+                with phase("open"):  # entitycore's redirect and the file's first block
+                    source = await self._entitycore.reader(
+                        caller, plan.route, plan.entity_id, plan.asset
+                    )
+                # storage that ignores ranges: the download below refuses it as too large
+                if source is not None:
+                    with source:
+                        return await anyio.to_thread.run_sync(
+                            _timed,
+                            ranged,
+                            source,
+                            plan.spec,
+                            time.perf_counter(),
+                            limiter=self._limiter,
+                        )
             with phase("download"):
                 content = await self._entitycore.content(
                     caller, plan.route, plan.entity_id, plan.asset

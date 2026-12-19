@@ -130,6 +130,23 @@ async def test_unreadable_asset_is_422(fake: FakeEntityCore) -> None:
     assert response.json()["code"] == "ASSET_UNREADABLE"
 
 
+@pytest.mark.parametrize(("limit", "calls"), [(1000, (1, 0)), (None, (0, 1))])
+async def test_an_nwb_file_over_the_download_limit_is_read_in_place(
+    fake: FakeEntityCore, limit: int | None, calls: tuple[int, int]
+) -> None:
+    """Over the limit: range requests (no size limit); under it: one download, as before."""
+    entity, asset = fake.add(
+        EntityRoute.ElectricalCellRecording, (DATA / "correct_trace.nwb").read_bytes()
+    )
+    async with client(fake, settings(max_asset_bytes=limit)) as http:
+        response = await http.get(
+            "/core/electrical-cell-recording/preview", params=query(entity, asset), headers=bearer()
+        )
+    assert response.status_code == 200
+    assert response.headers["content-type"] == "image/png"
+    assert (fake.reader_calls, fake.content_calls) == calls
+
+
 async def test_simulation_needs_a_token(fake: FakeEntityCore) -> None:
     """A request without a token is refused before entitycore is called."""
     entity, asset = fake.add(EntityRoute.SingleNeuronSimulation, b"{}")

@@ -3,6 +3,7 @@
 A missing element is ``ASSET_UNREADABLE``.
 """
 
+import io
 import re
 from typing import cast
 
@@ -18,6 +19,14 @@ PREFERRED_PROTOCOLS = ("IDRest", "APWaveform", "IDThres")
 # 256 MiB = 32M float64 samples, far above a sweep (6 MB in the fixture).
 MAX_DECODED_BYTES = 256 * 1024 * 1024
 RESPONSE_PREFIXES = ("ic_", "vcs_", "ccs_")
+
+# The file as bytes, or a file h5py reads in place (range requests: a large file is not loaded).
+type Source = bytes | io.IOBase
+
+
+def opened(content: Source) -> h5py.File:
+    """``content`` opened read-only."""
+    return h5py.File(io.BytesIO(content) if isinstance(content, bytes) else content, "r")
 
 
 def find_digits(text: str) -> int | None:

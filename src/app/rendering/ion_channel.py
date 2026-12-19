@@ -4,7 +4,6 @@ Artifacts are smoothed in three passes so they do not crush the scale. Vectorise
 same pixels as the old loops (tests/rendering/test_ion_channel.py compares them).
 """
 
-import io
 import statistics
 from fractions import Fraction
 from typing import Any, cast
@@ -18,7 +17,7 @@ from app.domain.guards import match_error
 from app.domain.preview import RenderSpec
 from app.logs import get_logger
 from app.rendering.common import encode, new_figure, parsed
-from app.rendering.nwb import read_array
+from app.rendering.nwb import Source, opened, read_array
 
 log = get_logger("render.ion_channel")
 
@@ -27,9 +26,9 @@ SUSPICION = 2  # a derivative over twice the mean is an artifact
 PASSES = 3  # empiric: does not remove artifacts fully, but enough to keep the scale
 
 
-def read_activation(content: bytes) -> NDArray[Any]:
+def read_activation(content: Source) -> NDArray[Any]:
     """The activation currents (samples x traces) of the first repetition."""
-    with h5py.File(io.BytesIO(content), "r") as h5:
+    with opened(content) as h5:
         repetition = cast(
             "h5py.Group", h5["acquisition/timeseries/Activation/repetitions/repetition1"]
         )
@@ -105,7 +104,7 @@ def _unsmoothed(array: NDArray[Any], index: int, error: Exception) -> NDArray[An
     return array
 
 
-def render(content: bytes, spec: RenderSpec) -> bytes:
+def render(content: Source, spec: RenderSpec) -> bytes:
     """Draw the activation traces in ``content`` (an NWB file).
 
     Raises:

@@ -143,7 +143,9 @@ miss:  queue;dur=0.0, download;dur=1292.4, render_wait;dur=0.1, render;dur=637.0
 hit:   cache;desc="HIT"
 ```
 
-`queue`: waiting for a download slot and memory. `download`: the file. `render_wait`: waiting
+`queue`: waiting for a download slot and memory. `download`: the file. An NWB file over
+`ENTITY_CORE_MAX_ASSET_BYTES` has `open` instead (the redirect and its first block): it is read
+with range requests while it is drawn, so its `render` includes them. `render_wait`: waiting
 for a render slot (high when the process is busy). `render`: the drawing alone. `app`: the whole
 request in the app. A miss has no `meta`: it reuses the access check's plan. The request log line
 carries the same phases (`render_wait_ms`, `render_ms`...). The check's own line (`/_access`, at
@@ -169,7 +171,7 @@ INFO) has `meta_ms`, entitycore's time alone. nginx's `access_rt` also counts th
 | 404 | `NOT_FOUND` | no such route |
 | 409 | `ASSET_NOT_READY` | the asset is still uploading: try again later |
 | 422 | `BAD_USER_INPUT` | a query, path or header value was refused (`errors` lists them) |
-| 422 | `ASSET_TOO_LARGE` | over `ENTITY_CORE_MAX_ASSET_BYTES` |
+| 422 | `ASSET_TOO_LARGE` | over `ENTITY_CORE_MAX_ASSET_BYTES` (an NWB file: only if storage ignores `Range`), or a dataset over 256 MiB once decoded |
 | 422 | `ASSET_UNREADABLE` | not the SWC, NWB or JSON the renderer reads |
 | 500 | `INTERNAL` | a crash (the raw error is logged, never sent) |
 | 503 | `ENTITYCORE_UNAVAILABLE` | entitycore timeout, network error, 5xx or 429: try again later |
