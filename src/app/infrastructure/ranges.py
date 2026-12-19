@@ -28,7 +28,7 @@ from app.infrastructure.errors import refused, unavailable
 from app.rendering import RangedRender
 
 BLOCK = 64 * 1024  # metadata pieces are small: larger blocks fetch more bytes, not fewer times
-BLOCKS = 8  # 512 KiB
+BLOCKS = 8
 
 
 def content_range(header: str | None) -> tuple[int, int] | None:
@@ -121,7 +121,7 @@ class RangeFile(io.RawIOBase):
             self._fetch(start, memoryview(target))
             block = self._blocks[index] = bytes(target)
             if len(self._blocks) > BLOCKS:
-                self._blocks.popitem(last=False)  # the least recently used
+                self._blocks.popitem(last=False)
         self._blocks.move_to_end(index)
         return block
 

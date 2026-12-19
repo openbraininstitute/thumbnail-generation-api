@@ -51,7 +51,7 @@ class HttpEntityCore:
         base_url: Root of the entitycore API.
         max_asset_bytes: Largest asset downloaded.
         download_seconds: Deadline of one whole download (httpx's timeout is per read), and of
-            each range request.
+            one drawing in place.
         ranged: Routes drawn in place (:meth:`drawn_in_place`): no size limit, as a file is not
             loaded whole.
     """
@@ -108,7 +108,7 @@ class HttpEntityCore:
         ensure(asset.size > 0, ErrorCode.ContentEmpty, "The asset has no content")
         location = await self._location(caller, route, entity_id, asset)
         try:
-            async with asyncio.timeout(self._deadline):  # cancelled: the worker is killed
+            async with asyncio.timeout(self._deadline):
                 image, requests, fetched = await anyio.to_process.run_sync(
                     ranges.draw,
                     render,

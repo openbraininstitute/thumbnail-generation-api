@@ -20,7 +20,6 @@ PREFERRED_PROTOCOLS = ("IDRest", "APWaveform", "IDThres")
 MAX_DECODED_BYTES = 256 * 1024 * 1024
 RESPONSE_PREFIXES = ("ic_", "vcs_", "ccs_")
 
-# The file as bytes, or a file h5py reads in place (range requests: a large file is not loaded).
 type Source = bytes | io.IOBase
 
 

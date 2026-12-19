@@ -143,7 +143,7 @@ class Previews:
         async with self._in_place:
             record("render_wait", queued)
             async with self._admission.drawing(plan.asset.size, in_place=True):
-                with phase("render"):  # the worker, its range requests and the drawing
+                with phase("render"):
                     return await self._entitycore.drawn_in_place(
                         caller, plan.route, plan.entity_id, plan.asset, render, plan.spec
                     )

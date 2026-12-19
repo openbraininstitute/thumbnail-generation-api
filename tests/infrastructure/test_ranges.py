@@ -63,7 +63,7 @@ def drawn(handle: Callable[[httpx2.Request], httpx2.Response], size: int = len(N
 def test_a_range_file_draws_the_pixels_of_the_whole_file() -> None:
     handle, seen = storage(NWB)
     assert same_pixels(drawn(handle), RENDERERS[ROUTE](NWB, SPEC))
-    assert all("range" in request.headers for request in seen)  # never the whole file
+    assert all("range" in request.headers for request in seen)
     assert all("authorization" not in request.headers for request in seen)  # presigned
 
 
