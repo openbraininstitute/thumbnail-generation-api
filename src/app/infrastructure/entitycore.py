@@ -10,14 +10,16 @@ from collections.abc import Callable, Mapping
 from typing import Any
 from uuid import UUID
 
+import anyio.to_process
 import httpx2
 
 from app.domain.errors import ErrorCode
 from app.domain.guards import ensure, match_error, require
-from app.domain.preview import Asset, Caller, EntityRoute
+from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
+from app.infrastructure import ranges
 from app.infrastructure.errors import refused, unavailable
-from app.infrastructure.ranges import BLOCK, RangeFile, fetch
 from app.logs import get_logger
+from app.rendering import RangedRender
 
 log = get_logger("http.entitycore")
 
@@ -50,8 +52,8 @@ class HttpEntityCore:
         max_asset_bytes: Largest asset downloaded.
         download_seconds: Deadline of one whole download (httpx's timeout is per read), and of
             each range request.
-        ranged: Routes read with range requests (:meth:`reader`): no size limit, as a file is
-            not loaded whole.
+        ranged: Routes drawn in place (:meth:`drawn_in_place`): no size limit, as a file is not
+            loaded whole.
     """
 
     def __init__(
@@ -85,24 +87,41 @@ class HttpEntityCore:
             self._within_limit(asset.size)
         return asset
 
-    async def reader(
-        self, caller: Caller, route: EntityRoute, entity_id: UUID, asset: Asset
-    ) -> RangeFile | None:
-        """The asset as a file read with range requests; ``None`` if storage ignores ranges.
+    async def drawn_in_place(
+        self,
+        caller: Caller,
+        route: EntityRoute,
+        entity_id: UUID,
+        asset: Asset,
+        render: RangedRender,
+        spec: RenderSpec,
+    ) -> bytes:
+        """``render`` of the asset, read with range requests in a worker process (no size limit).
+
+        The worker is killed past the download deadline, or when the caller goes away.
 
         Raises:
-            DomainError: ``CONTENT_EMPTY`` for no bytes; storage or entitycore refused.
+            DomainError: ``CONTENT_EMPTY`` for no bytes; ``ASSET_TOO_LARGE`` if storage sends only
+                whole files; entitycore or storage refused; ``ENTITYCORE_UNAVAILABLE`` on a
+                network error or past the deadline; the renderer's.
         """
         ensure(asset.size > 0, ErrorCode.ContentEmpty, "The asset has no content")
         location = await self._location(caller, route, entity_id, asset)
-        first = bytearray(min(BLOCK, asset.size))
-        size = await fetch(self._client, location, 0, memoryview(first), self._deadline)
-        if size is None:
-            return None
-        first = first[: min(BLOCK, size)]
-        return RangeFile(
-            self._client, location, size=size, first=bytes(first), deadline=self._deadline
-        )
+        try:
+            async with asyncio.timeout(self._deadline):  # cancelled: the worker is killed
+                image, requests, fetched = await anyio.to_process.run_sync(
+                    ranges.draw,
+                    render,
+                    location,
+                    asset.size,
+                    spec,
+                    self._deadline,
+                    cancellable=True,
+                )
+        except TimeoutError as error:
+            match_error(error, {TimeoutError: unavailable})
+        log.debug("drawn in place", requests=requests, fetched=fetched, size=asset.size)
+        return image
 
     async def content(
         self, caller: Caller, route: EntityRoute, entity_id: UUID, asset: Asset

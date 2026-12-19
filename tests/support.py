@@ -13,7 +13,8 @@ from PIL import Image as PILImage
 
 from app.api.app import create_app
 from app.domain.errors import DomainError, ErrorCode
-from app.domain.preview import Asset, Caller, EntityRoute
+from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
+from app.rendering import RangedRender
 from app.settings import ApiSettings, EntitycoreSettings, RenderSettings, Settings
 
 DATA = Path(__file__).parent / "fixtures" / "data"
@@ -46,7 +47,7 @@ class FakeEntityCore:
         self.readers: set[str] = {MEMBER}
         self.model_traces: dict[UUID, tuple[UUID, UUID]] = {}  # entity -> (result, asset)
         self.refusal: ErrorCode | None = None
-        self.reader_calls = 0
+        self.in_place_calls = 0
         self.asset_calls = 0
         self.content_calls = 0
 
@@ -86,12 +87,18 @@ class FakeEntityCore:
         self._check(caller)
         return self.files[asset.id][3]
 
-    async def reader(
-        self, caller: Caller, route: EntityRoute, entity_id: UUID, asset: Asset
-    ) -> io.IOBase | None:
-        self.reader_calls += 1
+    async def drawn_in_place(
+        self,
+        caller: Caller,
+        route: EntityRoute,
+        entity_id: UUID,
+        asset: Asset,
+        render: RangedRender,
+        spec: RenderSpec,
+    ) -> bytes:
+        self.in_place_calls += 1
         self._check(caller)
-        return io.BytesIO(self.files[asset.id][3])
+        return render(io.BytesIO(self.files[asset.id][3]), spec)
 
     async def model_trace(self, caller: Caller, entity_id: UUID) -> tuple[UUID, Asset]:
         self.asset_calls += 1

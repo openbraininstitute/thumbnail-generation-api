@@ -1,7 +1,6 @@
 """Preview use cases: ``plan`` reads the asset's metadata (ETag, size); ``draw`` renders it."""
 
 import time
-from collections.abc import Callable
 from uuid import UUID
 
 import anyio
@@ -11,7 +10,7 @@ from app.application.admission import Admission
 from app.application.ports import EntityCore
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.domain.types import Value
-from app.rendering import RANGED, RENDERERS
+from app.rendering import RANGED, RENDERERS, RangedRender, Render
 from app.timing import phase, record
 
 
@@ -48,13 +47,8 @@ class Plan(Value):
         return f'"{self.key}"'
 
 
-def _timed[S](
-    render: Callable[[S, RenderSpec], bytes], content: S, spec: RenderSpec, queued: float
-) -> bytes:
-    """Run ``render``, timing the wait for a slot (``render_wait``) and the drawing (``render``).
-
-    The drawing of a ranged file includes its range requests.
-    """
+def _timed(render: Render, content: bytes, spec: RenderSpec, queued: float) -> bytes:
+    """Run ``render``, timing the wait for a slot (``render_wait``) and the drawing (``render``)."""
     record("render_wait", queued)
     with phase("render"):
         return render(content, spec)
@@ -79,6 +73,7 @@ class Previews:
         """
         self._entitycore = entitycore
         self._download_limit = download_limit
+        self._in_place = anyio.CapacityLimiter(1)
         self._limiter = anyio.CapacityLimiter(concurrency)
         self._admission = admission
 
@@ -122,26 +117,10 @@ class Previews:
         Raises:
             DomainError: Download refused or too large, file unreadable.
         """
-        large = plan.asset.size > self._download_limit
-        ranged = RANGED.get(plan.route) if large else None
-        # records "queue"
-        async with self._admission.drawing(plan.asset.size, in_place=ranged is not None):
-            if ranged is not None:
-                with phase("open"):  # entitycore's redirect and the file's first block
-                    source = await self._entitycore.reader(
-                        caller, plan.route, plan.entity_id, plan.asset
-                    )
-                # storage that ignores ranges: the download below refuses it as too large
-                if source is not None:
-                    with source:
-                        return await anyio.to_thread.run_sync(
-                            _timed,
-                            ranged,
-                            source,
-                            plan.spec,
-                            time.perf_counter(),
-                            limiter=self._limiter,
-                        )
+        ranged = RANGED.get(plan.route)
+        if ranged is not None and plan.asset.size > self._download_limit:
+            return await self._drawn_in_place(caller, plan, ranged)
+        async with self._admission.drawing(plan.asset.size):  # records "queue"
             with phase("download"):
                 content = await self._entitycore.content(
                     caller, plan.route, plan.entity_id, plan.asset
@@ -152,3 +131,19 @@ class Previews:
             return await anyio.to_thread.run_sync(
                 _timed, render, content, plan.spec, time.perf_counter(), limiter=self._limiter
             )
+
+    async def _drawn_in_place(self, caller: Caller, plan: Plan, render: RangedRender) -> bytes:
+        """A file over the download limit, read in place in a worker process (``render``).
+
+        One at a time: a worker process holds its own libraries (146 MiB on macOS, measured), and
+        anyio keeps it 5 minutes for the next file. A queued drawing waits before admission, so it
+        holds no download slot that a small file needs.
+        """
+        queued = time.perf_counter()
+        async with self._in_place:
+            record("render_wait", queued)
+            async with self._admission.drawing(plan.asset.size, in_place=True):
+                with phase("render"):  # the worker, its range requests and the drawing
+                    return await self._entitycore.drawn_in_place(
+                        caller, plan.route, plan.entity_id, plan.asset, render, plan.spec
+                    )

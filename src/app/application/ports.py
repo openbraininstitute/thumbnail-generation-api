@@ -1,10 +1,10 @@
 """The entitycore port (Ports and Adapters); ``infrastructure/entitycore.py`` implements it."""
 
-import io
 from typing import Protocol
 from uuid import UUID
 
-from app.domain.preview import Asset, Caller, EntityRoute
+from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
+from app.rendering import RangedRender
 
 
 class EntityCore(Protocol):
@@ -26,10 +26,16 @@ class EntityCore(Protocol):
         """The asset's bytes (``ASSET_TOO_LARGE`` over the limit, ``CONTENT_EMPTY`` if none)."""
         ...
 
-    async def reader(
-        self, caller: Caller, route: EntityRoute, entity_id: UUID, asset: Asset
-    ) -> io.IOBase | None:
-        """The asset as a file read in place (no size limit); ``None`` if storage cannot."""
+    async def drawn_in_place(
+        self,
+        caller: Caller,
+        route: EntityRoute,
+        entity_id: UUID,
+        asset: Asset,
+        render: RangedRender,
+        spec: RenderSpec,
+    ) -> bytes:
+        """``render`` of the asset, read in place: only the parts it draws (no size limit)."""
         ...
 
     async def model_trace(self, caller: Caller, entity_id: UUID) -> tuple[UUID, Asset]:

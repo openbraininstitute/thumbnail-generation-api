@@ -17,7 +17,7 @@ from app.timing import record
 # ponytail: one factor for all types; measure per renderer if the budget is off.
 MEMORY_FACTOR = 3
 # A file read in place (range requests): the block cache, one sweep, h5py. Measured 42 MiB on a
-# 288 MB file of 400 sweeps; its size does not matter, so it is not multiplied.
+# 288 MB file of 400 sweeps, 33 MiB on 33 MB; the file's size barely matters, so no factor.
 IN_PLACE_BYTES = 64 * 1024 * 1024
 
 

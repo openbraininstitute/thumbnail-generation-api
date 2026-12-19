@@ -134,7 +134,7 @@ async def test_unreadable_asset_is_422(fake: FakeEntityCore) -> None:
 async def test_an_nwb_file_over_the_download_limit_is_read_in_place(
     fake: FakeEntityCore, limit: int | None, calls: tuple[int, int]
 ) -> None:
-    """Over the limit: range requests (no size limit); under it: one download, as before."""
+    """Over the limit: drawn in place (no size limit); under it: one download, as before."""
     entity, asset = fake.add(
         EntityRoute.ElectricalCellRecording, (DATA / "correct_trace.nwb").read_bytes()
     )
@@ -144,7 +144,7 @@ async def test_an_nwb_file_over_the_download_limit_is_read_in_place(
         )
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
-    assert (fake.reader_calls, fake.content_calls) == calls
+    assert (fake.in_place_calls, fake.content_calls) == calls
 
 
 async def test_simulation_needs_a_token(fake: FakeEntityCore) -> None:

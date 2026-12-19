@@ -143,10 +143,12 @@ miss:  queue;dur=0.0, download;dur=1292.4, render_wait;dur=0.1, render;dur=637.0
 hit:   cache;desc="HIT"
 ```
 
-`queue`: waiting for a download slot and memory. `download`: the file. An NWB file over
-`ENTITY_CORE_MAX_ASSET_BYTES` has `open` instead (the redirect and its first block): it is read
-with range requests while it is drawn, so its `render` includes them. `render_wait`: waiting
-for a render slot (high when the process is busy). `render`: the drawing alone. `app`: the whole
+`queue`: waiting for a download slot and memory. `download`: the file. `render_wait`: waiting
+for a render slot (high when the process is busy). `render`: the drawing alone. An NWB file over
+`ENTITY_CORE_MAX_ASSET_BYTES` has no `download`: it is drawn in a worker process, one at a time,
+which reads only the parts it draws with range requests. Its `render_wait` is the wait for that
+worker, and its `render` includes the requests (and about 1.3 s to start the worker when none
+was used in the last 5 minutes). `app`: the whole
 request in the app. A miss has no `meta`: it reuses the access check's plan. The request log line
 carries the same phases (`render_wait_ms`, `render_ms`...). The check's own line (`/_access`, at
 INFO) has `meta_ms`, entitycore's time alone. nginx's `access_rt` also counts the app's time.
@@ -259,7 +261,9 @@ curl -i "http://127.0.0.1:8003/core/cell-morphology/preview?entity_id=$ENTITY_ID
   and `production.tfvars`.
 - **Size:** a 2 vCPU / 4 GiB task, the whole of it for the container: nginx and 2 app processes,
   one per vCPU. `RENDER_MEMORY_BYTES` is set for 4 GiB there (the largest asset follows it: a
-  third of it); the defaults in [.env.example](.env.example) are for 2 GiB.
+  third of it); the defaults in [.env.example](.env.example) are for 2 GiB. Each app process may
+  also run one worker process for NWB files over that limit: about 150 MiB of libraries (macOS,
+  measured), kept 5 minutes after its last file.
 - **A new setting:** add it to `settings.py`, `.env.example` (a test checks the two match) and the
   infra `container.tf`.
 

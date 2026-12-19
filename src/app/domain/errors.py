@@ -3,7 +3,9 @@
 A code never changes meaning. HTTP status per code: ``api/problems.py``.
 """
 
+from collections.abc import Callable
 from enum import StrEnum
+from functools import partial
 
 
 class ErrorCode(StrEnum):
@@ -46,3 +48,15 @@ class DomainError(Exception):
         self.code = code
         self.message = message
         self.details: dict[str, object] = details
+
+    def __reduce__(self) -> tuple[Callable[..., DomainError], tuple[ErrorCode, str]]:
+        """Pickle by its fields, so it crosses back from a worker process.
+
+        Examples:
+            >>> import pickle
+            >>> sent = DomainError(ErrorCode.AssetTooLarge, "m", limit=1)
+            >>> error = pickle.loads(pickle.dumps(sent))
+            >>> error.code.value, error.message, error.details
+            ('ASSET_TOO_LARGE', 'm', {'limit': 1})
+        """
+        return partial(DomainError, **self.details), (self.code, self.message)

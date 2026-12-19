@@ -1,10 +1,13 @@
-"""NWB files read with range requests: same image, no size limit, a bounded cache, clear errors."""
+"""NWB files over the download limit: read with range requests, drawn in a worker process."""
 
 import re
-from collections.abc import Callable
+import threading
+import time
+from collections.abc import Callable, Generator
+from contextlib import contextmanager
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import UUID, uuid4
 
-import anyio.to_thread
 import httpx2
 import pytest
 
@@ -18,116 +21,162 @@ from tests.support import DATA, same_pixels
 
 NWB = (DATA / "correct_trace.nwb").read_bytes()
 ROUTE = EntityRoute.ElectricalCellRecording
+SPEC = RenderSpec(dpi=100)
 STORAGE = "https://storage.test/presigned?sig=secret"
 CALLER = Caller(token="tok", virtual_lab_id=UUID(int=1), project_id=UUID(int=2))
 ENTITY = uuid4()
 ASSET = Asset(id=uuid4(), content_type="application/x-hdf5", size=len(NWB))
 
 
+def partial(body: bytes, range_header: str) -> tuple[int, bytes, dict[str, str]]:
+    """Storage's answer to a ``Range`` header, as S3 gives it (206 and ``Content-Range``)."""
+    match = re.fullmatch(r"bytes=(\d+)-(\d+)", range_header)
+    if match is None:
+        return 200, body, {}
+    first, last = int(match[1]), min(int(match[2]), len(body) - 1)
+    return 206, body[first : last + 1], {"content-range": f"bytes {first}-{last}/{len(body)}"}
+
+
 def storage(
     body: bytes, *, fail_after: int | None = None
 ) -> tuple[Callable[[httpx2.Request], httpx2.Response], list[httpx2.Request]]:
-    """entitycore's redirect, then storage answering ``Range`` as S3 does (206 + Content-Range)."""
     seen: list[httpx2.Request] = []
 
     def handle(request: httpx2.Request) -> httpx2.Response:
-        if request.url.host != "storage.test":
-            return httpx2.Response(307, headers={"location": STORAGE})
         seen.append(request)
         if fail_after is not None and len(seen) > fail_after:
             raise httpx2.ReadError("reset", request=request)
-        match = re.fullmatch(r"bytes=(\d+)-(\d+)", request.headers.get("range", ""))
-        if match is None:
-            return httpx2.Response(200, content=body)
-        first, last = int(match[1]), min(int(match[2]), len(body) - 1)
-        return httpx2.Response(
-            206,
-            content=body[first : last + 1],
-            headers={"content-range": f"bytes {first}-{last}/{len(body)}"},
-        )
+        status, content, headers = partial(body, request.headers.get("range", ""))
+        return httpx2.Response(status, content=content, headers=headers)
 
     return handle, seen
 
 
-def adapter(handle: Callable[[httpx2.Request], httpx2.Response]) -> HttpEntityCore:
+def drawn(handle: Callable[[httpx2.Request], httpx2.Response], size: int = len(NWB)) -> bytes:
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(handle)) as client,
+        ranges.RangeFile(client, STORAGE, size) as file,
+    ):
+        return RANGED[ROUTE](file, SPEC)
+
+
+def test_a_range_file_draws_the_pixels_of_the_whole_file() -> None:
+    handle, seen = storage(NWB)
+    assert same_pixels(drawn(handle), RENDERERS[ROUTE](NWB, SPEC))
+    assert all("range" in request.headers for request in seen)  # never the whole file
+    assert all("authorization" not in request.headers for request in seen)  # presigned
+
+
+def test_storage_that_sends_whole_files_is_too_large() -> None:
+    with pytest.raises(DomainError) as caught:
+        drawn(lambda _: httpx2.Response(200, content=NWB))
+    assert caught.value.code is ErrorCode.AssetTooLarge
+
+
+def test_a_network_error_while_drawing_is_unavailable_not_unreadable() -> None:
+    handle, _ = storage(NWB, fail_after=2)
+    with pytest.raises(DomainError) as caught:
+        drawn(handle)
+    assert caught.value.code is ErrorCode.EntitycoreUnavailable
+
+
+@pytest.mark.parametrize("content_range", ["bytes 1-10/99", f"bytes 0-9/{len(NWB) + 1}", None])
+def test_an_answer_of_another_range_or_file_is_unavailable(content_range: str | None) -> None:
+    headers = {"content-range": content_range} if content_range else {}
+    with pytest.raises(DomainError) as caught:
+        drawn(lambda _: httpx2.Response(206, content=NWB[:10], headers=headers))
+    assert caught.value.code is ErrorCode.EntitycoreUnavailable
+
+
+def test_the_cache_keeps_at_most_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ranges, "BLOCK", 4096)
+    monkeypatch.setattr(ranges, "BLOCKS", 3)
+    handle, _ = storage(NWB)
+    with (
+        httpx2.Client(transport=httpx2.MockTransport(handle)) as client,
+        ranges.RangeFile(client, STORAGE, len(NWB)) as file,
+    ):
+        cached = 0
+        for offset in range(0, len(NWB), 100_000):
+            file.seek(offset)
+            assert file.read(10) == NWB[offset : offset + 10]
+            cached = max(cached, len(file._blocks))  # noqa: SLF001 - the bound under test
+    assert cached == 3
+
+
+def entitycore(location: str, **options: float) -> HttpEntityCore:
+    """entitycore over a mock transport: a 1 TB asset, downloaded from ``location``."""
+    row = {"id": str(ASSET.id), "content_type": "x/y", "size": 10**12}
+
+    def handle(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path.endswith("/download"):
+            return httpx2.Response(307, headers={"location": location})
+        return httpx2.Response(200, json=row)
+
     client = httpx2.AsyncClient(transport=httpx2.MockTransport(handle))
     return HttpEntityCore(
-        client, base_url="https://entitycore.test", max_asset_bytes=100, ranged=frozenset(RANGED)
+        client,
+        base_url="https://entitycore.test",
+        max_asset_bytes=100,
+        ranged=frozenset(RANGED),
+        **options,
     )
 
 
-async def drawn(core: HttpEntityCore) -> bytes:
-    source = await core.reader(CALLER, ROUTE, ENTITY, ASSET)
-    assert source is not None
-    with source:  # reads fetch on the event loop: the render runs on a worker thread, as in draw
-        return await anyio.to_thread.run_sync(RANGED[ROUTE], source, RenderSpec(dpi=100))
-
-
-async def test_a_ranged_file_draws_the_pixels_of_the_downloaded_file() -> None:
-    handle, seen = storage(NWB)
-    image = await drawn(adapter(handle))
-    assert same_pixels(image, RENDERERS[ROUTE](NWB, RenderSpec(dpi=100)))
-    assert all("authorization" not in request.headers for request in seen)  # presigned
-    assert all("range" in request.headers for request in seen)  # never the whole file
-
-
 async def test_a_ranged_route_has_no_size_limit_but_others_keep_it() -> None:
-    row = {"id": str(ASSET.id), "content_type": "x/y", "size": 10**12}
-    core = adapter(lambda _: httpx2.Response(200, json=row))
+    core = entitycore(STORAGE)
     assert (await core.asset(CALLER, ROUTE, ENTITY, ASSET.id)).size == 10**12
     with pytest.raises(DomainError) as caught:
         await core.asset(CALLER, EntityRoute.CellMorphology, ENTITY, ASSET.id)
     assert caught.value.code is ErrorCode.AssetTooLarge
 
 
-async def test_storage_that_ignores_ranges_gives_no_reader() -> None:
-    def whole(request: httpx2.Request) -> httpx2.Response:
-        if request.url.host != "storage.test":
-            return httpx2.Response(307, headers={"location": STORAGE})
-        return httpx2.Response(200, content=NWB)
-
-    assert await adapter(whole).reader(CALLER, ROUTE, ENTITY, ASSET) is None
-
-
-async def test_a_network_error_while_drawing_is_unavailable_not_unreadable() -> None:
-    handle, _ = storage(NWB, fail_after=2)
-    with pytest.raises(DomainError) as caught:
-        await drawn(adapter(handle))
-    assert caught.value.code is ErrorCode.EntitycoreUnavailable
-
-
-async def test_a_wrong_range_is_unavailable() -> None:
-    def shifted(request: httpx2.Request) -> httpx2.Response:
-        if request.url.host != "storage.test":
-            return httpx2.Response(307, headers={"location": STORAGE})
-        return httpx2.Response(206, content=NWB[1:11], headers={"content-range": "bytes 1-10/99"})
-
-    with pytest.raises(DomainError) as caught:
-        await adapter(shifted).reader(CALLER, ROUTE, ENTITY, ASSET)
-    assert caught.value.code is ErrorCode.EntitycoreUnavailable
-
-
-async def test_the_cache_keeps_at_most_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(ranges, "BLOCK", 4096)  # the 6.8 MB fixture: many blocks
-    monkeypatch.setattr(ranges, "BLOCKS", 3)
-    handle, _ = storage(NWB)
-    core = adapter(handle)
-    source = await core.reader(CALLER, ROUTE, ENTITY, ASSET)
-    assert isinstance(source, ranges.RangeFile)
-
-    def read_everywhere() -> int:
-        cached = 0
-        for offset in range(0, len(NWB), 100_000):
-            source.seek(offset)
-            assert source.read(10) == NWB[offset : offset + 10]
-            cached = max(cached, len(source._blocks))  # noqa: SLF001 - the bound under test
-        return cached
-
-    assert await anyio.to_thread.run_sync(read_everywhere) == 3
-
-
 async def test_an_empty_asset_is_content_empty() -> None:
-    handle, _ = storage(b"")
+    empty = ASSET.model_copy(update={"size": 0})
     with pytest.raises(DomainError) as caught:
-        await adapter(handle).reader(CALLER, ROUTE, ENTITY, ASSET.model_copy(update={"size": 0}))
+        await entitycore(STORAGE).drawn_in_place(CALLER, ROUTE, ENTITY, empty, RANGED[ROUTE], SPEC)
     assert caught.value.code is ErrorCode.ContentEmpty
+
+
+@contextmanager
+def served(body: bytes, delay: float = 0.0) -> Generator[str]:
+    """``body`` over real HTTP with ``Range`` support: a worker process cannot use a mock."""
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            time.sleep(delay)
+            status, content, headers = partial(body, self.headers.get("Range", ""))
+            self.send_response(status)
+            for name, value in {**headers, "content-length": str(len(content))}.items():
+                self.send_header(name, value)
+            self.end_headers()
+            self.wfile.write(content)
+
+        def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    try:
+        yield f"http://127.0.0.1:{server.server_port}/file"
+    finally:
+        server.shutdown()
+        server.server_close()
+
+
+async def test_a_worker_process_draws_and_is_stopped_past_the_deadline() -> None:
+    """One test: anyio kills its workers when the root task ends, and each test is one."""
+    with served(NWB) as url:
+        image = await entitycore(url).drawn_in_place(
+            CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC
+        )
+    assert same_pixels(image, RENDERERS[ROUTE](NWB, SPEC))
+
+    with served(NWB, delay=5.0) as url:
+        started = time.perf_counter()
+        with pytest.raises(DomainError) as caught:
+            await entitycore(url, download_seconds=1.0).drawn_in_place(
+                CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC
+            )
+    assert caught.value.code is ErrorCode.EntitycoreUnavailable
+    assert time.perf_counter() - started < 4  # not the 5 s the storage takes

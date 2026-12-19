@@ -1,32 +1,34 @@
-"""A stored file read with HTTP range requests, for h5py on a render thread (lazy loading).
+"""An NWB file over the download limit, drawn in a worker process from HTTP range requests.
 
-h5py opens an NWB file with many small, scattered reads (36 reads and 85 KB to open one sweep of
-a 3.7 MB file). So this file fetches whole blocks and keeps the last few (an LRU cache): memory
-stays about ``BLOCK * BLOCKS`` whatever the file size. A read of a block or more (a dataset
-chunk) is not cached: it streams straight into h5py's buffer.
+h5py runs every HDF5 call under one lock per process, and a read of a Python file runs inside
+that call. A read over the network holds the lock for a whole round trip: in the service process,
+one large file made every other NWB drawing wait for it (0.02 s became 2.7 s, measured). So
+:func:`draw` runs in anyio's process pool, where the lock is its own (Bulkhead).
 
-Measured on a 288 MB file of 400 sweeps: about 100 requests (h5py lists the sweep groups, whose
-metadata is spread over the file), whatever the block size; 64 KiB blocks fetch 7 MB, 1 MiB
-blocks 98 MB. A larger cache saved under 5% of the requests.
+h5py opens a file with many small, scattered reads (36 reads and 85 KB to open one sweep of a
+3.7 MB file). :class:`RangeFile` fetches whole blocks and keeps the last few (an LRU cache), so
+memory stays near ``BLOCK * BLOCKS`` whatever the file size. A read of a block or more (a dataset
+chunk) skips the cache and streams into h5py's buffer.
+
+Measured on a 288 MB file of 400 sweeps: about 100 requests whatever the block size (h5py lists
+the sweep groups, whose metadata is spread over the file); 64 KiB blocks fetch 7 MB, 1 MiB blocks
+98 MB. A larger cache saved under 5% of the requests.
 """
 
-import asyncio
 import io
 from collections import OrderedDict
 from collections.abc import Buffer
 
 import httpx2
-from anyio import from_thread
 
 from app.domain.errors import ErrorCode
 from app.domain.guards import ensure, match_error, require
+from app.domain.preview import RenderSpec
 from app.infrastructure.errors import refused, unavailable
-from app.logs import get_logger
+from app.rendering import RangedRender
 
-log = get_logger("http.storage")
-
-BLOCK = 64 * 1024  # a group's metadata is small: larger blocks fetch more, not fewer times
-BLOCKS = 8  # 512 KiB per drawing
+BLOCK = 64 * 1024  # metadata pieces are small: larger blocks fetch more bytes, not fewer times
+BLOCKS = 8  # 512 KiB
 
 
 def content_range(header: str | None) -> tuple[int, int] | None:
@@ -44,74 +46,26 @@ def content_range(header: str | None) -> tuple[int, int] | None:
     return int(first), int(size)
 
 
-async def fetch(
-    client: httpx2.AsyncClient, url: str, start: int, target: memoryview, deadline: float
-) -> int | None:
-    """Fill ``target`` with the bytes of ``url`` from ``start``; the file's size.
-
-    ``None`` when storage ignores ``Range`` (it answers 200, the whole file): nothing is read.
-
-    Raises:
-        DomainError: storage refused or answered another range; ``ENTITYCORE_UNAVAILABLE`` on a
-            network error, a short answer, or past ``deadline`` seconds.
-    """
-    headers = {"Range": f"bytes={start}-{start + len(target) - 1}"}
-    try:
-        async with asyncio.timeout(deadline):
-            # No Authorization: the URL is presigned (storage refuses two auths).
-            async with client.stream("GET", url, headers=headers) as stored:
-                status = stored.status_code
-                if status == httpx2.codes.OK:
-                    return None
-                ensure(
-                    status == httpx2.codes.PARTIAL_CONTENT,
-                    lambda: refused(status, ErrorCode.ContentEmpty, "File"),
-                )
-                first, size = require(
-                    content_range(stored.headers.get("content-range")),
-                    ErrorCode.EntitycoreUnavailable,
-                    "Storage answered without a range",
-                )
-                ensure(first == start, lambda: unavailable(ValueError("another range")))
-                filled = 0
-                async for chunk in stored.aiter_bytes():
-                    end = filled + len(chunk)
-                    ensure(end <= len(target), lambda: unavailable(ValueError("too many bytes")))
-                    target[filled:end] = chunk
-                    filled = end
-                # the last block of a file is shorter than asked
-                ensure(
-                    filled == min(len(target), size - start),
-                    lambda: unavailable(ValueError("short")),
-                )
-                return size
-    except (httpx2.HTTPError, TimeoutError) as error:
-        return match_error(error, {httpx2.HTTPError: unavailable, TimeoutError: unavailable})
-
-
 class RangeFile(io.RawIOBase):
-    """A read-only, seekable file over a presigned storage URL (what h5py opens).
-
-    Reads run on a worker thread (``anyio.to_thread``) and fetch on the event loop, so they share
-    the process's pooled HTTP client.
+    """A read-only, seekable file over a presigned storage URL, which h5py opens.
 
     Args:
-        client: The process's HTTP client.
+        client: The HTTP client of the requests.
         url: The presigned storage URL.
-        size: The file's size.
-        first: The file's first bytes, already fetched (h5py starts there).
-        deadline: Seconds allowed for each request.
+        size: The file's size, from its metadata.
+
+    Attributes:
+        requests: Range requests sent.
+        fetched: Bytes received.
     """
 
-    def __init__(
-        self, client: httpx2.AsyncClient, url: str, *, size: int, first: bytes, deadline: float
-    ) -> None:
-        """Start at byte 0, with ``first`` cached."""
+    def __init__(self, client: httpx2.Client, url: str, size: int) -> None:
+        """At byte 0, nothing fetched."""
         super().__init__()
-        self._client, self._url, self._size, self._deadline = client, url, size, deadline
-        self._blocks: OrderedDict[int, bytes] = OrderedDict({0: first})
+        self._client, self._url, self._size = client, url, size
+        self._blocks: OrderedDict[int, bytes] = OrderedDict()
         self._position = 0
-        self.requests, self.fetched = 1, len(first)
+        self.requests = self.fetched = 0
 
     def readable(self) -> bool:
         """Always."""
@@ -132,12 +86,16 @@ class RangeFile(io.RawIOBase):
         return self._position
 
     def readinto(self, buffer: Buffer) -> int:
-        """Fill ``buffer`` from the current position; 0 at the end of the file."""
+        """Fill ``buffer`` from the current position; 0 at the end of the file.
+
+        Raises:
+            DomainError: As :meth:`_fetch`.
+        """
         view = memoryview(buffer).cast("B")
         wanted = min(len(view), self._size - self._position)
         if wanted <= 0:
             return 0
-        if wanted >= BLOCK:  # a dataset chunk: straight into the buffer, not cached
+        if wanted >= BLOCK:
             self._fetch(self._position, view[:wanted])
         else:
             done = 0
@@ -152,9 +110,7 @@ class RangeFile(io.RawIOBase):
 
     def close(self) -> None:
         """Drop the cached blocks."""
-        if not self.closed:
-            log.debug("ranged read", requests=self.requests, fetched=self.fetched, size=self._size)
-            self._blocks.clear()
+        self._blocks.clear()
         super().close()
 
     def _block(self, index: int) -> bytes:
@@ -170,8 +126,63 @@ class RangeFile(io.RawIOBase):
         return block
 
     def _fetch(self, start: int, target: memoryview) -> None:
-        size = from_thread.run(fetch, self._client, self._url, start, target, self._deadline)
-        # ranges were honoured for the first block: a 200 now means storage changed its mind
-        ensure(size is not None, lambda: unavailable(ValueError("Range ignored")))
+        """Fill ``target`` with the file's bytes from ``start``.
+
+        Raises:
+            DomainError: ``ASSET_TOO_LARGE`` if storage sends only whole files; storage refused;
+                ``ENTITYCORE_UNAVAILABLE`` on a network error or an answer of the wrong range.
+        """
+        headers = {"Range": f"bytes={start}-{start + len(target) - 1}"}
+        try:
+            # No Authorization: the URL is presigned (storage refuses two auths).
+            with self._client.stream("GET", self._url, headers=headers) as stored:
+                status = stored.status_code
+                ensure(
+                    status != httpx2.codes.OK,
+                    ErrorCode.AssetTooLarge,
+                    "Storage sends only whole files, and this one is too large to download",
+                )
+                ensure(
+                    status == httpx2.codes.PARTIAL_CONTENT,
+                    lambda: refused(status, ErrorCode.ContentEmpty, "File"),
+                )
+                answered = require(
+                    content_range(stored.headers.get("content-range")),
+                    lambda: unavailable(ValueError("no Content-Range")),
+                )
+                ensure(
+                    answered == (start, self._size), lambda: unavailable(ValueError("other range"))
+                )
+                filled = 0
+                for chunk in stored.iter_bytes():
+                    end = filled + len(chunk)
+                    ensure(end <= len(target), lambda: unavailable(ValueError("too many bytes")))
+                    target[filled:end] = chunk
+                    filled = end
+                ensure(filled == len(target), lambda: unavailable(ValueError("too few bytes")))
+        except httpx2.HTTPError as error:
+            match_error(error, {httpx2.HTTPError: unavailable})
         self.requests += 1
         self.fetched += len(target)
+
+
+def draw(
+    render: RangedRender, url: str, size: int, spec: RenderSpec, timeout: float
+) -> tuple[bytes, int, int]:
+    """In a worker process: ``render`` the file at ``url``, read with range requests.
+
+    Args:
+        render: A renderer that reads a file in place (:data:`app.rendering.RANGED`).
+        url: The presigned storage URL.
+        size: The file's size.
+        spec: The drawing parameters.
+        timeout: Seconds per step of each request (connect, read).
+
+    Returns:
+        The image, the requests sent and the bytes received.
+
+    Raises:
+        DomainError: As :meth:`RangeFile._fetch`, or the renderer's.
+    """
+    with httpx2.Client(timeout=timeout) as client, RangeFile(client, url, size) as file:
+        return render(file, spec), file.requests, file.fetched
