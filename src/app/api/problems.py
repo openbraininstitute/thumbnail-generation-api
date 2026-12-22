@@ -33,6 +33,11 @@ STATUS: dict[ErrorCode, int] = {  # tests/api/test_openapi.py: every code has a 
     ErrorCode.Internal: 500,
 }
 
+HEADERS = {
+    401: {"WWW-Authenticate": "Bearer"},  # RFC 6750 §3
+    409: {"Retry-After": "5"},  # an upload or a drawing in progress
+}
+
 # Errors Starlette raises itself (no route, refused bearer scheme, wrong method).
 HTTP_CODES: dict[int, ErrorCode] = {
     401: ErrorCode.Unauthenticated,
@@ -79,9 +84,7 @@ def problem(
     """The HTTP answer of an error code (status from :data:`STATUS` unless given)."""
     status = status or STATUS[code]
     body = Problem(title=title_of(code), status=status, detail=detail, code=code, errors=errors)
-    headers = (
-        {"WWW-Authenticate": "Bearer"} if status == HTTPStatus.UNAUTHORIZED else None
-    )  # RFC 6750 §3
+    headers = HEADERS.get(status)
     return JSONResponse(
         body.model_dump(mode="json", exclude_none=True),
         status_code=status,

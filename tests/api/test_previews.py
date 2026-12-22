@@ -1,7 +1,9 @@
 """The preview routes over a fake entitycore: access, caching, conditional requests, errors."""
 
+import asyncio
 from uuid import UUID, uuid4
 
+import httpx2
 import pytest
 
 from app.api import app as api_app
@@ -12,6 +14,7 @@ from app.logs import package_version
 from tests.support import (
     DATA,
     GOLDEN,
+    MEMBER,
     OUTSIDER,
     FakeEntityCore,
     bearer,
@@ -145,6 +148,43 @@ async def test_an_nwb_file_over_the_download_limit_is_read_in_place(
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
     assert (fake.in_place_calls, fake.content_calls) == calls
+
+
+class SlowEntityCore(FakeEntityCore):
+    """A download ends when ``arrived`` is set."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.arrived = asyncio.Event()
+
+    async def content(
+        self, caller: Caller, route: EntityRoute, entity_id: UUID, asset: Asset
+    ) -> bytes:
+        await self.arrived.wait()
+        return await super().content(caller, route, entity_id, asset)
+
+
+async def test_a_slow_image_is_a_409_to_ask_again_then_the_image() -> None:
+    """core-web-app retries this code and shows "Thumbnail generation in progress"."""
+    fake = SlowEntityCore()
+    entity, asset = fake.add(EntityRoute.CellMorphology, SWC)
+
+    async with client(fake, settings(answer_seconds=0.05)) as http:
+
+        async def ask(token: str = MEMBER) -> httpx2.Response:
+            return await http.get(MORPHOLOGY, params=query(entity, asset), headers=bearer(token))
+
+        waiting = await ask()
+        fake.arrived.set()
+        async with asyncio.timeout(20):
+            while (drawn := await ask()).status_code == 409:
+                pass
+        outsider = await ask(OUTSIDER)
+    assert (waiting.status_code, waiting.json()["code"]) == (409, "ASSET_NOT_READY")
+    assert waiting.headers["retry-after"] == "5"
+    assert "etag" not in waiting.headers
+    assert (drawn.status_code, fake.content_calls) == (200, 1)
+    assert outsider.status_code == 404  # an image kept here is no way around the access check
 
 
 async def test_simulation_needs_a_token(fake: FakeEntityCore) -> None:

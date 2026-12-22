@@ -24,6 +24,7 @@ ENTITY, ASSET = "00000000-0000-0000-0000-00000000e001", "00000000-0000-0000-0000
 SWC = (Path(__file__).parent.parent / "fixtures/data/morphology.swc").read_bytes()
 MEMBER, OUTSIDER = "Bearer member", "Bearer outsider"
 ALLOWED_ORIGIN = "http://localhost:3000"
+ANSWER_SECONDS = 5
 
 
 STORAGE_PORT = [0]  # the fake's port, set once it listens (it serves storage too)
@@ -35,6 +36,7 @@ class Entitycore:
     metadata = 0
     downloads = 0
     down = False
+    storage_seconds = 0.3  # slow, so concurrent misses overlap
     digest = hashlib.sha256(SWC).hexdigest()
     lock = threading.Lock()
 
@@ -83,7 +85,7 @@ class Handler(BaseHTTPRequestHandler):
         if self.path.startswith("/storage/m.swc"):
             with Entitycore.lock:
                 Entitycore.downloads += 1
-            time.sleep(0.3)  # a slow storage, so concurrent misses overlap
+            time.sleep(Entitycore.storage_seconds)
             return self._send(200, SWC)
         return self._send(404)
 
@@ -148,6 +150,8 @@ def main() -> int:
             f'WHITELISTED_CORS_URLS=["{ALLOWED_ORIGIN}"]',
             "-e",
             "CORS_ORIGIN_REGEX=http://(localhost|127[.]0[.]0[.]1)(:[0-9]+)?",  # local value
+            "-e",
+            f"RENDER_ANSWER_SECONDS={ANSWER_SECONDS}",
             IMAGE,
         ],
         check=True,
@@ -361,6 +365,7 @@ def run(port: int, name: str) -> None:
     )
 
     access_checks(port, preview, first)
+    slow_images_check(port, preview)
     app_down_check(port, name, preview)
 
 
@@ -427,6 +432,34 @@ def access_checks(port: int, preview: str, image: bytes) -> None:
     print(f"info hit with its access check: median {statistics.median(times):.1f} ms (100 hits)")
 
 
+def slow_images_check(port: int, preview: str) -> None:
+    """Eight images slower than the answer time: each is drawn once, by the process asked first."""
+
+    def ask_until_drawn(dpi: int) -> tuple[list[int], str | None]:
+        path, statuses = preview.replace("dpi=100", f"dpi={dpi}"), []
+        while len(statuses) < 20:
+            status, _, _ = get(port, path, Authorization=MEMBER)
+            statuses.append(status)
+            if status != 409:
+                break
+            time.sleep(0.5)
+        return statuses, get(port, path, Authorization=MEMBER)[1].get("x-cache")
+
+    downloads, Entitycore.storage_seconds = Entitycore.downloads, ANSWER_SECONDS + 3
+    try:
+        with ThreadPoolExecutor(8) as pool:
+            asked = list(pool.map(ask_until_drawn, range(200, 208)))
+    finally:
+        Entitycore.storage_seconds = 0.3
+    check(
+        "slow images: 409 to ask again, then the image, then a HIT",
+        all(s[0] == 409 and s[-1] == 200 and cache == "HIT" for s, cache in asked),
+        asked,
+    )
+    drawn = Entitycore.downloads - downloads
+    check("slow images: each downloaded and drawn once", drawn == len(asked), drawn)
+
+
 def app_down_check(port: int, name: str, preview: str) -> None:
     supervisorctl = [
         "docker",
@@ -436,11 +469,19 @@ def app_down_check(port: int, name: str, preview: str) -> None:
         "-c",
         "/etc/supervisor/supervisord.conf",
     ]
-    subprocess.run([*supervisorctl, "stop", "app"], check=True, capture_output=True)
+    for process in ("app:0", "app:1"):
+        subprocess.run([*supervisorctl, "stop", process], check=True, capture_output=True)
+        dpis = range(210, 216) if process == "app:0" else range(220, 226)
+        paths = [preview.replace("dpi=100", f"dpi={dpi}") for dpi in dpis]
+        statuses = [get(port, path, Authorization=MEMBER)[0] for path in paths]
+        subprocess.run([*supervisorctl, "start", process], check=True, capture_output=True)
+        check(f"{process} down: the other process draws", statuses == [200] * 6, statuses)
+        time.sleep(5)  # started: supervisor says so before the app listens
+    subprocess.run([*supervisorctl, "stop", "app:*"], check=True, capture_output=True)
     try:
         status, headers, body = get(port, preview, Authorization=MEMBER, Origin=ALLOWED_ORIGIN)
     finally:
-        subprocess.run([*supervisorctl, "start", "app"], check=True, capture_output=True)
+        subprocess.run([*supervisorctl, "start", "app:*"], check=True, capture_output=True)
     check(
         "app down: 503 problem with CORS and Retry-After, not nginx's HTML 500",
         status == 503

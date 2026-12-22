@@ -114,6 +114,15 @@ keeps a user's Keycloak groups for 5 minutes.
   the app, `WHITELISTED_CORS_URLS` and `CORS_ORIGIN_REGEX`, so one cached image serves every
   origin.
 
+### Slow images
+
+A request waits `RENDER_ANSWER_SECONDS` (20 s) for its image. After that it gets a 409
+`ASSET_NOT_READY` with `Retry-After: 5`, and the drawing goes on (the asynchronous request-reply
+pattern). Asking again joins the drawing or gets its image, so no work is lost. A failure is told
+to who asks again for 30 s, then the next request draws again. Each app process keeps its own
+drawings and up to 256 images not asked for yet. nginx sends one image to one process (a hash of
+its `ETag`), so asking again reaches its drawing; two ECS tasks may each draw it. The code is in [src/app/application/drawings.py](src/app/application/drawings.py).
+
 ### Compared with sonata-cell-position
 
 [sonata-cell-position](https://github.com/openbraininstitute/sonata-cell-position) has the same
@@ -171,13 +180,13 @@ INFO) has `meta_ms`, entitycore's time alone. nginx's `access_rt` also counts th
 | 404 | `PLOT_DATA_NOT_FOUND` | a simulation file without the asked `target` |
 | 404 | `VALIDATION_RESULT_NOT_FOUND` | an e-model or me-model with no trace thumbnail |
 | 404 | `NOT_FOUND` | no such route |
-| 409 | `ASSET_NOT_READY` | the asset is still uploading: try again later |
+| 409 | `ASSET_NOT_READY` | the asset is still uploading, or its image is still being drawn (see [Slow images](#slow-images)): ask again after `Retry-After` |
 | 422 | `BAD_USER_INPUT` | a query, path or header value was refused (`errors` lists them) |
 | 422 | `ASSET_TOO_LARGE` | over `ENTITY_CORE_MAX_ASSET_BYTES` (an electrical cell recording: only if storage ignores `Range`), or a dataset over 256 MiB once decoded |
 | 422 | `ASSET_UNREADABLE` | not the SWC, NWB or JSON the renderer reads |
 | 500 | `INTERNAL` | a crash (the raw error is logged, never sent) |
 | 503 | `ENTITYCORE_UNAVAILABLE` | entitycore timeout, network error, 5xx or 429: try again later |
-| 503 | `SERVICE_UNAVAILABLE` | nginx could not run the access check (entitycore or the app down), or a file read with range requests was not drawn within `ENTITY_CORE_DOWNLOAD_SECONDS`, its wait included: try again later |
+| 503 | `SERVICE_UNAVAILABLE` | nginx could not run the access check (entitycore or the app down), over 1000 drawings are waiting in an app process, or a file read with range requests was not drawn within `ENTITY_CORE_DOWNLOAD_SECONDS`: try again later |
 
 `ASSET_NOT_FOUND`, `CONTENT_EMPTY` and `VALIDATION_RESULT_NOT_FOUND` keep their old values. Only
 409 and 503 are worth retrying. Source: [src/app/domain/errors.py](src/app/domain/errors.py) and

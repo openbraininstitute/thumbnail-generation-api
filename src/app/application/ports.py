@@ -34,12 +34,10 @@ class EntityCore(Protocol):
         asset: Asset,
         render: RangedRender,
         spec: RenderSpec,
-        until: float,
     ) -> bytes:
         """``render`` of the asset, read in place: only the parts it draws (no size limit).
 
-        ``until``: the event loop's time at which the caller cancels it, and the drawing stops.
-        ``TimeoutError`` when too little time is left to start.
+        It can be cancelled at any time: the drawing stops.
         """
         ...
 
