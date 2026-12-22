@@ -110,8 +110,8 @@ def _ticks(start: float, end: float, axis: str, flat: float = FLAT) -> NDArray[A
 def _thin(data: NDArray[Any], points: int) -> tuple[NDArray[Any], NDArray[Any]]:
     """Sample indices and values to draw: all, or each bin's min and max (min-max decimation).
 
-    Bins are far narrower than a pixel, so the line covers the same pixels; the trace's min, max,
-    first and last sample are kept, so the axes do not change.
+    Bins are far narrower than a pixel, so the line covers the same pixels; the trace's min, max
+    and the first and last sample's positions are kept, so the axes do not change.
 
     Examples:
         >>> index, values = _thin(np.array([0.0, 5.0, 1.0, 4.0, 2.0, 3.0]), points=4)

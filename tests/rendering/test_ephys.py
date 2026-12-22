@@ -58,6 +58,7 @@ def test_a_thinned_sweep_draws_what_the_full_sweep_draws(monkeypatch: pytest.Mon
     monkeypatch.setattr(ephys, "MAX_POINTS", volts.size)  # draw every sample
     full = render(volts)
 
+    assert not same_pixels(thinned, full)  # the thinning ran (it bounds the memory)
     # only anti-aliasing at the band's edges differs (0.12% of pixels here)
     assert (np.abs(gray(thinned) - gray(full)) > 64).mean() < 0.005
 
