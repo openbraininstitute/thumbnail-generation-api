@@ -17,13 +17,13 @@ from tests.support import same_pixels
 RATE = 10_000.0  # Hz
 
 
-def nwb(volts: np.ndarray) -> bytes:
+def nwb(volts: np.ndarray, unit: str = "volts") -> bytes:
     """A generic-layout NWB file (acquisition / response) holding one sweep."""
     buffer = io.BytesIO()
     with h5py.File(buffer, "w") as h5:
         response = h5.create_group("acquisition/ic_1")
         data = response.create_dataset("data", data=volts)
-        data.attrs["unit"], data.attrs["conversion"] = "volts", 1.0
+        data.attrs["unit"], data.attrs["conversion"] = unit, 1.0
         response.create_dataset("starting_time", data=0.0).attrs["rate"] = RATE
     return buffer.getvalue()
 
@@ -33,8 +33,12 @@ def sweep() -> np.ndarray:
     return -0.072 + 0.0015 * np.sin(np.linspace(0, 6, 6_500))
 
 
-def render(volts: np.ndarray) -> bytes:
-    return RENDERERS[EntityRoute.ElectricalCellRecording](nwb(volts), RenderSpec(dpi=50))
+def render(volts: np.ndarray, unit: str = "volts") -> bytes:
+    return RENDERERS[EntityRoute.ElectricalCellRecording](nwb(volts, unit), RenderSpec(dpi=50))
+
+
+def gray(image: bytes) -> np.ndarray:
+    return np.asarray(PILImage.open(io.BytesIO(image)).convert("L"), dtype=int)
 
 
 def test_a_nan_tail_draws_the_same_image_as_the_trace_alone() -> None:
@@ -55,8 +59,21 @@ def test_a_thinned_sweep_draws_what_the_full_sweep_draws(monkeypatch: pytest.Mon
     monkeypatch.setattr(ephys, "MAX_POINTS", volts.size)  # draw every sample
     full = render(volts)
 
-    def gray(image: bytes) -> np.ndarray:
-        return np.asarray(PILImage.open(io.BytesIO(image)).convert("L"), dtype=int)
-
+    assert not same_pixels(thinned, full)  # the thinning ran (it bounds the memory)
     # only anti-aliasing at the band's edges differs (0.12% of pixels here)
     assert (np.abs(gray(thinned) - gray(full)) > 64).mean() < 0.005
+
+
+def test_nan_at_the_start_and_in_the_middle_keeps_the_y_axis() -> None:
+    gaps = sweep()
+    gaps[:40] = gaps[3_000:3_200] = np.nan
+    drawn, whole = gray(render(gaps)), gray(render(sweep()))
+    assert (drawn[:, :60] == whole[:, :60]).all()  # the y labels (300 px wide image)
+    assert (drawn != whole).any()  # the gap
+
+
+def test_a_trace_in_an_unknown_unit_keeps_its_shape() -> None:
+    """Drawn unscaled: 1e-10 A is under the flat limit, which is in mV or pA."""
+    current = 1e-10 * np.sin(np.linspace(0, 20, 6_500))
+    inside = gray(render(current, unit="A"))[:, 100:250]  # no axis line at the sides
+    assert (inside < 128).any(axis=1).sum() > 100  # of 200 rows; 4 when drawn flat
