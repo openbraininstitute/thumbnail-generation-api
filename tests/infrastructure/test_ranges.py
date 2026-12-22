@@ -1,5 +1,6 @@
 """NWB files over the download limit: read with range requests, drawn in a worker process."""
 
+import asyncio
 import re
 import threading
 import time
@@ -104,7 +105,7 @@ def test_the_cache_keeps_at_most_blocks(monkeypatch: pytest.MonkeyPatch) -> None
     assert cached == 3
 
 
-def entitycore(location: str, **options: float) -> HttpEntityCore:
+def entitycore(location: str) -> HttpEntityCore:
     """entitycore over a mock transport: a 1 TB asset, downloaded from ``location``."""
     row = {"id": str(ASSET.id), "content_type": "x/y", "size": 10**12}
 
@@ -119,15 +120,18 @@ def entitycore(location: str, **options: float) -> HttpEntityCore:
         base_url="https://entitycore.test",
         max_asset_bytes=100,
         ranged=frozenset(RANGED),
-        **options,
     )
 
 
-async def test_a_ranged_route_has_no_size_limit_but_others_keep_it() -> None:
-    core = entitycore(STORAGE)
-    assert (await core.asset(CALLER, ROUTE, ENTITY, ASSET.id)).size == 10**12
+async def test_a_ranged_route_has_no_size_limit() -> None:
+    assert (await entitycore(STORAGE).asset(CALLER, ROUTE, ENTITY, ASSET.id)).size == 10**12
+
+
+@pytest.mark.parametrize("route", [EntityRoute.CellMorphology, EntityRoute.IonChannelRecording])
+async def test_other_routes_keep_the_size_limit(route: EntityRoute) -> None:
+    """Ion channels (NWB too): every sample is plotted, so memory follows the file's size."""
     with pytest.raises(DomainError) as caught:
-        await core.asset(CALLER, EntityRoute.CellMorphology, ENTITY, ASSET.id)
+        await entitycore(STORAGE).asset(CALLER, route, ENTITY, ASSET.id)
     assert caught.value.code is ErrorCode.AssetTooLarge
 
 
@@ -164,7 +168,7 @@ def served(body: bytes, delay: float = 0.0) -> Generator[str]:
         server.server_close()
 
 
-async def test_a_worker_process_draws_and_is_stopped_past_the_deadline() -> None:
+async def test_a_worker_process_draws_says_why_it_cannot_and_stops_when_cancelled() -> None:
     """One test: anyio kills its workers when the root task ends, and each test is one."""
     with served(NWB) as url:
         image = await entitycore(url).drawn_in_place(
@@ -172,11 +176,17 @@ async def test_a_worker_process_draws_and_is_stopped_past_the_deadline() -> None
         )
     assert same_pixels(image, RENDERERS[ROUTE](NWB, SPEC))
 
+    broken = ASSET.model_copy(update={"size": 1000})
+    with served(b"x" * 1000) as url, pytest.raises(DomainError) as caught:
+        await entitycore(url).drawn_in_place(CALLER, ROUTE, ENTITY, broken, RANGED[ROUTE], SPEC)
+    assert caught.value.code is ErrorCode.AssetUnreadable
+    assert "OSError" in caught.value.__notes__[0]  # h5py's reason, for the log
+
     with served(NWB, delay=5.0) as url:
         started = time.perf_counter()
-        with pytest.raises(DomainError) as caught:
-            await entitycore(url, download_seconds=1.0).drawn_in_place(
-                CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC
-            )
-    assert caught.value.code is ErrorCode.EntitycoreUnavailable
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(1.0):
+                await entitycore(url).drawn_in_place(
+                    CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC
+                )
     assert time.perf_counter() - started < 4  # not the 5 s the storage takes

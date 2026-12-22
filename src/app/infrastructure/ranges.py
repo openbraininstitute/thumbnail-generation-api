@@ -21,7 +21,7 @@ from collections.abc import Buffer
 
 import httpx2
 
-from app.domain.errors import ErrorCode
+from app.domain.errors import DomainError, ErrorCode
 from app.domain.guards import ensure, match_error, require
 from app.domain.preview import RenderSpec
 from app.infrastructure.errors import refused, unavailable
@@ -182,7 +182,13 @@ def draw(
         The image, the requests sent and the bytes received.
 
     Raises:
-        DomainError: As :meth:`RangeFile._fetch`, or the renderer's.
+        DomainError: As :meth:`RangeFile._fetch`, or the renderer's; its cause is a note, as neither
+            the cause nor a log line leaves the worker (anyio sends its output to devnull).
     """
-    with httpx2.Client(timeout=timeout) as client, RangeFile(client, url, size) as file:
-        return render(file, spec), file.requests, file.fetched
+    try:
+        with httpx2.Client(timeout=timeout) as client, RangeFile(client, url, size) as file:
+            return render(file, spec), file.requests, file.fetched
+    except DomainError as error:
+        if error.__cause__ is not None:
+            error.add_note(f"{type(error.__cause__).__name__}: {error.__cause__}")
+        raise

@@ -21,10 +21,10 @@ RENDERERS: Mapping[EntityRoute, Render] = {
 }
 
 
-# NWB renderers read only the groups and the dataset they draw: they open a ranged file in place.
+# Renderers that open a ranged file in place: they read one sweep and thin it, so their memory does
+# not follow the file's size. Not ion channels: every sample of every trace is read and plotted.
 RANGED: Mapping[EntityRoute, RangedRender] = {
     EntityRoute.ElectricalCellRecording: ephys.render,
-    EntityRoute.IonChannelRecording: ion_channel.render,
 }
 
 

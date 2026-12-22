@@ -35,7 +35,10 @@ class EntityCore(Protocol):
         render: RangedRender,
         spec: RenderSpec,
     ) -> bytes:
-        """``render`` of the asset, read in place: only the parts it draws (no size limit)."""
+        """``render`` of the asset, read in place: only the parts it draws (no size limit).
+
+        It can be cancelled at any time: the drawing stops.
+        """
         ...
 
     async def model_trace(self, caller: Caller, entity_id: UUID) -> tuple[UUID, Asset]:

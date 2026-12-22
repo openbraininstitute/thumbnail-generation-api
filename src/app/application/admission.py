@@ -18,6 +18,8 @@ from app.timing import record
 MEMORY_FACTOR = 3
 # A file read in place (range requests): the block cache, one sweep, h5py. Measured 42 MiB on a
 # 288 MB file of 400 sweeps, 33 MiB on 33 MB; the file's size barely matters, so no factor.
+# shortcut: the longest sweep read_array accepts (32M samples) needs about 290 MiB; one runs at a
+# time and the README's memory sum covers it. Reserve by sweep size if two run at once.
 IN_PLACE_BYTES = 64 * 1024 * 1024
 
 

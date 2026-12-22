@@ -166,7 +166,8 @@ class EntitycoreSettings(BaseSettings):
     download_seconds: float = Field(
         default=60.0,
         gt=0,
-        description="Whole download of one file; below nginx's proxy_read_timeout (120 s).",
+        description="Whole download of one file, or wait and drawing of one read with range "
+        "requests; below nginx's proxy_read_timeout (120 s).",
     )
     max_connections: int = Field(
         default=32,
@@ -176,9 +177,9 @@ class EntitycoreSettings(BaseSettings):
     max_asset_bytes: int | None = Field(
         default=None,
         gt=0,
-        description="Largest asset downloaded whole (ASSET_TOO_LARGE above; a larger NWB file is "
-        "read with range requests); default and maximum: RENDER_MEMORY_BYTES / 3, what one "
-        "drawing of it needs.",
+        description="Largest asset downloaded whole (ASSET_TOO_LARGE above; a larger electrical "
+        "cell recording is read with range requests); default and maximum: "
+        "RENDER_MEMORY_BYTES / 3, what one drawing of it needs.",
     )
 
     @field_validator("max_asset_bytes", mode="before")

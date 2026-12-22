@@ -13,7 +13,7 @@ from uuid import UUID
 import anyio.to_process
 import httpx2
 
-from app.domain.errors import ErrorCode
+from app.domain.errors import DomainError, ErrorCode
 from app.domain.guards import ensure, match_error, require
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.infrastructure import ranges
@@ -50,8 +50,7 @@ class HttpEntityCore:
         client: The process's HTTP client (the caller owns and closes it).
         base_url: Root of the entitycore API.
         max_asset_bytes: Largest asset downloaded.
-        download_seconds: Deadline of one whole download (httpx's timeout is per read), and of
-            one drawing in place.
+        download_seconds: Deadline of one whole download (httpx's timeout is per read).
         ranged: Routes drawn in place (:meth:`drawn_in_place`): no size limit, as a file is not
             loaded whole.
     """
@@ -79,7 +78,7 @@ class HttpEntityCore:
 
         Raises:
             DomainError: ``ASSET_TOO_LARGE`` over the limit, before it waits for memory (not for
-                a ranged route: :meth:`content` checks it if storage ignores ranges).
+                a ranged route: :func:`ranges.draw` raises it if storage ignores ranges).
         """
         row = await self._json(caller, f"/{route}/{entity_id}/assets/{asset_id}", what="Asset")
         asset = self._parsed(lambda: asset_of(row))
@@ -98,28 +97,29 @@ class HttpEntityCore:
     ) -> bytes:
         """``render`` of the asset, read with range requests in a worker process (no size limit).
 
-        The worker is killed past the download deadline, or when the caller goes away.
+        Cancelled (by the use case's deadline), it kills the worker.
 
         Raises:
             DomainError: ``CONTENT_EMPTY`` for no bytes; ``ASSET_TOO_LARGE`` if storage sends only
                 whole files; entitycore or storage refused; ``ENTITYCORE_UNAVAILABLE`` on a
-                network error or past the deadline; the renderer's.
+                network error; the renderer's.
         """
         ensure(asset.size > 0, ErrorCode.ContentEmpty, "The asset has no content")
         location = await self._location(caller, route, entity_id, asset)
         try:
-            async with asyncio.timeout(self._deadline):
-                image, requests, fetched = await anyio.to_process.run_sync(
-                    ranges.draw,
-                    render,
-                    location,
-                    asset.size,
-                    spec,
-                    self._deadline,
-                    cancellable=True,
-                )
-        except TimeoutError as error:
-            match_error(error, {TimeoutError: unavailable})
+            image, requests, fetched = await anyio.to_process.run_sync(
+                ranges.draw,
+                render,
+                location,
+                asset.size,
+                spec,
+                self._deadline,
+                cancellable=True,
+            )
+        except DomainError as error:  # the 4xx says what; the log, why
+            why = getattr(error, "__notes__", [])
+            log.warning("drawing in place failed", code=error.code.value, why=why, size=asset.size)
+            raise
         log.debug("drawn in place", requests=requests, fetched=fetched, size=asset.size)
         return image
 

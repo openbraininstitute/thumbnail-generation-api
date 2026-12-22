@@ -1,5 +1,6 @@
 """Preview use cases: ``plan`` reads the asset's metadata (ETag, size); ``draw`` renders it."""
 
+import asyncio
 import time
 from uuid import UUID
 
@@ -8,6 +9,8 @@ import anyio.to_thread
 
 from app.application.admission import Admission
 from app.application.ports import EntityCore
+from app.domain.errors import DomainError, ErrorCode
+from app.domain.guards import match_error
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.domain.types import Value
 from app.rendering.nwb import RangedRender
@@ -65,16 +68,19 @@ class Previews:
         concurrency: int,
         admission: Admission,
         download_limit: int,
+        in_place_seconds: float,
     ) -> None:
         """``concurrency``: renders at once; ``admission``: memory and downloads in flight.
 
-        ``download_limit``: a larger NWB file is read in place, with range requests. Not a
-        smaller one: one download is faster than its 5-16 round trips (0.05 s against 0.15-0.5 s
-        at 20 ms each, measured).
+        ``download_limit``: a larger file of a ``RANGED`` type is read in place, with range
+        requests. Not a smaller one: one download is faster than its 5-16 round trips (0.05 s
+        against 0.15-0.5 s at 20 ms each, measured). ``in_place_seconds``: deadline of such a
+        drawing, its wait included.
         """
         self._entitycore = entitycore
         self._download_limit = download_limit
         self._in_place = anyio.CapacityLimiter(1)
+        self._in_place_seconds = in_place_seconds
         self._limiter = anyio.CapacityLimiter(concurrency)
         self._admission = admission
 
@@ -136,15 +142,30 @@ class Previews:
     async def _drawn_in_place(self, caller: Caller, plan: Plan, render: RangedRender) -> bytes:
         """A file over the download limit, read in place in a worker process (``render``).
 
-        One at a time: a worker process uses 118-144 MiB after a drawing (macOS, measured), and
-        anyio keeps it 5 minutes for the next file. A queued drawing waits before admission, so it
+        One at a time, so one worker process: 110-126 MiB between drawings, 416 MiB at the peak of
+        the longest sweep (measured in the image). It lives as long as the app process: anyio stops
+        idle workers only when it starts another. A queued drawing waits before admission, so it
         holds no download slot that a small file needs.
+
+        One deadline for the wait and the drawing: granian does not cancel a request whose caller
+        left, so without it a long queue goes on after nginx's 504.
+
+        Raises:
+            DomainError: ``SERVICE_UNAVAILABLE`` past the deadline; as ``drawn_in_place``.
         """
         queued = time.perf_counter()
-        async with self._in_place:
-            record("render_wait", queued)
-            async with self._admission.drawing(plan.asset.size, in_place=True):
-                with phase("render"):
-                    return await self._entitycore.drawn_in_place(
-                        caller, plan.route, plan.entity_id, plan.asset, render, plan.spec
-                    )
+        try:
+            async with asyncio.timeout(self._in_place_seconds), self._in_place:
+                record("render_wait", queued)
+                async with self._admission.drawing(plan.asset.size, in_place=True):
+                    with phase("render"):
+                        return await self._entitycore.drawn_in_place(
+                            caller, plan.route, plan.entity_id, plan.asset, render, plan.spec
+                        )
+        except TimeoutError as error:
+            late = DomainError(
+                ErrorCode.ServiceUnavailable,
+                "The file was not drawn in time, try again later",
+                seconds=self._in_place_seconds,
+            )
+            match_error(error, {TimeoutError: lambda _: late})

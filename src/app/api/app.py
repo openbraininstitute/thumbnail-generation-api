@@ -84,6 +84,7 @@ def create_app(settings: Settings | None = None, entitycore: EntityCore | None =
             concurrency=settings.render.concurrency,
             admission=admission,
             download_limit=settings.max_asset_bytes,
+            in_place_seconds=settings.entitycore.download_seconds,
         )
         await anyio.to_thread.run_sync(warm_up)
         log.info("started", version=release, commit=settings.commit_sha, base_path=base)
