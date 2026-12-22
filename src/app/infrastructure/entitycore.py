@@ -26,6 +26,9 @@ log = get_logger("http.entitycore")
 THUMBNAIL_VALIDATION = "thumbnail"  # validation result holding a model's trace
 MODEL_TRACE_MEDIA_TYPE = "image/png"
 REDIRECTS = frozenset({301, 302, 303, 307, 308})
+# No drawing in place starts with less time left. anyio, cancelled while a worker process starts,
+# leaves it running for good; a start took up to 1.6 s on 2 busy CPUs (0.1 s idle, measured).
+WORKER_START_SECONDS = 5.0
 
 
 def asset_of(row: Mapping[str, Any]) -> Asset:
@@ -94,18 +97,21 @@ class HttpEntityCore:
         asset: Asset,
         render: RangedRender,
         spec: RenderSpec,
+        until: float,
     ) -> bytes:
         """``render`` of the asset, read with range requests in a worker process (no size limit).
 
-        Cancelled (by the use case's deadline), it kills the worker.
+        Cancelled (by the use case's deadline, ``until``), it kills the worker.
 
         Raises:
+            TimeoutError: Under :data:`WORKER_START_SECONDS` left before ``until``.
             DomainError: ``CONTENT_EMPTY`` for no bytes; ``ASSET_TOO_LARGE`` if storage sends only
                 whole files; entitycore or storage refused; ``ENTITYCORE_UNAVAILABLE`` on a
                 network error; the renderer's.
         """
         ensure(asset.size > 0, ErrorCode.ContentEmpty, "The asset has no content")
         location = await self._location(caller, route, entity_id, asset)
+        ensure(until - asyncio.get_running_loop().time() > WORKER_START_SECONDS, TimeoutError)
         try:
             image, requests, fetched = await anyio.to_process.run_sync(
                 ranges.draw,

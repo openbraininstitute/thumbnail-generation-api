@@ -28,10 +28,11 @@ class StuckEntityCore(FakeEntityCore):
         asset: Asset,
         render: RangedRender,
         spec: RenderSpec,
+        until: float,
     ) -> bytes:
         if self.stuck:
             await asyncio.sleep(60)
-        return await super().drawn_in_place(caller, route, entity_id, asset, render, spec)
+        return await super().drawn_in_place(caller, route, entity_id, asset, render, spec, until)
 
 
 async def test_a_long_queue_ends_at_the_deadline_and_gives_everything_back() -> None:

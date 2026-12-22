@@ -151,16 +151,18 @@ class Previews:
         left, so without it a long queue goes on after nginx's 504.
 
         Raises:
-            DomainError: ``SERVICE_UNAVAILABLE`` past the deadline; as ``drawn_in_place``.
+            DomainError: ``SERVICE_UNAVAILABLE`` past the deadline, or too near it to start; as
+                ``drawn_in_place``.
         """
         queued = time.perf_counter()
+        until = asyncio.get_running_loop().time() + self._in_place_seconds
         try:
-            async with asyncio.timeout(self._in_place_seconds), self._in_place:
+            async with asyncio.timeout_at(until), self._in_place:
                 record("render_wait", queued)
                 async with self._admission.drawing(plan.asset.size, in_place=True):
                     with phase("render"):
                         return await self._entitycore.drawn_in_place(
-                            caller, plan.route, plan.entity_id, plan.asset, render, plan.spec
+                            caller, plan.route, plan.entity_id, plan.asset, render, plan.spec, until
                         )
         except TimeoutError as error:
             late = DomainError(

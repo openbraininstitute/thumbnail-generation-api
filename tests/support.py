@@ -95,6 +95,7 @@ class FakeEntityCore:
         asset: Asset,
         render: RangedRender,
         spec: RenderSpec,
+        until: float,
     ) -> bytes:
         self.in_place_calls += 1
         self._check(caller)

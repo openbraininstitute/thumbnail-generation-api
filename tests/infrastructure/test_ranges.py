@@ -9,13 +9,14 @@ from contextlib import contextmanager
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from uuid import UUID, uuid4
 
+import anyio.to_process
 import httpx2
 import pytest
 
 from app.domain.errors import DomainError, ErrorCode
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.infrastructure import ranges
-from app.infrastructure.entitycore import HttpEntityCore
+from app.infrastructure.entitycore import WORKER_START_SECONDS, HttpEntityCore
 from app.rendering.registry import RANGED, RENDERERS
 
 from tests.support import DATA, same_pixels
@@ -26,6 +27,7 @@ SPEC = RenderSpec(dpi=100)
 STORAGE = "https://storage.test/presigned?sig=secret"
 CALLER = Caller(token="tok", virtual_lab_id=UUID(int=1), project_id=UUID(int=2))
 ENTITY = uuid4()
+FAR = float("inf")  # no deadline
 ASSET = Asset(id=uuid4(), content_type="application/x-hdf5", size=len(NWB))
 
 
@@ -138,8 +140,28 @@ async def test_other_routes_keep_the_size_limit(route: EntityRoute) -> None:
 async def test_an_empty_asset_is_content_empty() -> None:
     empty = ASSET.model_copy(update={"size": 0})
     with pytest.raises(DomainError) as caught:
-        await entitycore(STORAGE).drawn_in_place(CALLER, ROUTE, ENTITY, empty, RANGED[ROUTE], SPEC)
+        await entitycore(STORAGE).drawn_in_place(
+            CALLER, ROUTE, ENTITY, empty, RANGED[ROUTE], SPEC, FAR
+        )
     assert caught.value.code is ErrorCode.ContentEmpty
+
+
+async def test_no_worker_starts_just_before_the_deadline(monkeypatch: pytest.MonkeyPatch) -> None:
+    """anyio leaves a worker process running when it is cancelled during its start."""
+    started: list[object] = []
+
+    async def run_sync(*args: object, **_: object) -> tuple[bytes, int, int]:
+        started.append(args)
+        return b"image", 1, 1
+
+    monkeypatch.setattr(anyio.to_process, "run_sync", run_sync)
+    now = asyncio.get_running_loop().time()
+    draw = entitycore(STORAGE).drawn_in_place
+    with pytest.raises(TimeoutError):
+        await draw(CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC, now + WORKER_START_SECONDS)
+    assert not started
+    late = now + WORKER_START_SECONDS + 30
+    assert await draw(CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC, late) == b"image"
 
 
 @contextmanager
@@ -172,13 +194,15 @@ async def test_a_worker_process_draws_says_why_it_cannot_and_stops_when_cancelle
     """One test: anyio kills its workers when the root task ends, and each test is one."""
     with served(NWB) as url:
         image = await entitycore(url).drawn_in_place(
-            CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC
+            CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC, FAR
         )
     assert same_pixels(image, RENDERERS[ROUTE](NWB, SPEC))
 
     broken = ASSET.model_copy(update={"size": 1000})
     with served(b"x" * 1000) as url, pytest.raises(DomainError) as caught:
-        await entitycore(url).drawn_in_place(CALLER, ROUTE, ENTITY, broken, RANGED[ROUTE], SPEC)
+        await entitycore(url).drawn_in_place(
+            CALLER, ROUTE, ENTITY, broken, RANGED[ROUTE], SPEC, FAR
+        )
     assert caught.value.code is ErrorCode.AssetUnreadable
     assert "OSError" in caught.value.__notes__[0]  # h5py's reason, for the log
 
@@ -187,6 +211,6 @@ async def test_a_worker_process_draws_says_why_it_cannot_and_stops_when_cancelle
         with pytest.raises(TimeoutError):
             async with asyncio.timeout(1.0):
                 await entitycore(url).drawn_in_place(
-                    CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC
+                    CALLER, ROUTE, ENTITY, ASSET, RANGED[ROUTE], SPEC, FAR
                 )
     assert time.perf_counter() - started < 4  # not the 5 s the storage takes
