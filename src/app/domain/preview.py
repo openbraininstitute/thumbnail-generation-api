@@ -13,7 +13,7 @@ from pydantic import Field
 
 from app.domain.types import Value
 
-RENDER_VERSION = "1"
+RENDER_VERSION = "2"
 """Bump when a renderer draws differently: every ETag, and so every nginx entry, is then stale."""
 
 
@@ -82,7 +82,7 @@ class RenderSpec(Value):
         Examples:
             >>> a = Asset(id=UUID(int=1), content_type="x", size=1, sha256_digest="ab")
             >>> RenderSpec(dpi=100).key(EntityRoute.CellMorphology, a)
-            'cfeccccee652d87988c79e1b87d05780'
+            'f48b5e718cf4236906b32f720a565536'
             >>> RenderSpec(dpi=100).key(EntityRoute.CellMorphology, a) != RenderSpec().key(
             ...     EntityRoute.CellMorphology, a
             ... )

@@ -22,6 +22,9 @@ from app.rendering.nwb import (
 
 FIGSIZE = (6, 4)
 FONTSIZE = 16
+# A y range under this many mV or pA is drawn flat: 3-decimal labels are up to 0.0005 off, within
+# 2% of the span (see _labels) only from here.
+FLAT = 0.025
 
 
 class Trace(Value):
@@ -68,8 +71,10 @@ def _generic_response(h5: h5py.File) -> h5py.Group:
     return acquisition[select_element(list(acquisition.keys()), n=-3)]
 
 
-def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
+def _ticks(start: float, end: float, axis: str, flat: float = FLAT) -> NDArray[Any]:
     """Tick positions: on x, even steps of whole hundreds then the end; on y, five, min to max.
+
+    A range under ``flat`` gets the whole numbers around it.
 
     Examples:
         >>> _ticks(-72.0, -72.0, "y").tolist()
@@ -80,6 +85,8 @@ def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
         [-73.0, -71.0]
         >>> _ticks(-72.0, -71.99, "y").tolist()
         [-72.0, -71.0]
+        >>> _ticks(-0.25, 0.25, "y", flat=0.0).tolist(), _ticks(0.5, 0.5, "y", flat=0.0).tolist()
+        ([-0.25, -0.125, 0.0, 0.125, 0.25], [0.0, 1.0])
         >>> _ticks(0.0, 200.0, "x").tolist()  # no rounded tick on top of the end
         [0.0, 100.0, 200.0]
         >>> _ticks(0.0, 650.0, "x").tolist()  # even steps (rounding each one skipped 200)
@@ -87,8 +94,7 @@ def _ticks(start: float, end: float, axis: str) -> NDArray[Any]:
         >>> _ticks(0.0, 1379.0, "x").tolist()  # 1200 is 13% from the end: "1200" touched "1379"
         [0.0, 300.0, 600.0, 900.0, 1379.0]
     """
-    # 3-decimal labels are up to 0.0005 off: within 2% of the span (see _labels) from 0.025
-    if end - start < 0.025:
+    if end == start or end - start < flat:
         return np.unique([np.floor(start), np.ceil(end)])
     if axis == "x":
         step = 100 * max(1, round((end - start) / 500))  # about 5 steps of whole hundreds
@@ -149,7 +155,9 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     ax.set_ylabel(cast("str", y_unit), fontsize=FONTSIZE)
     ax.xaxis.set_ticks(_ticks(timestamps.min(), timestamps.max(), "x"))
     ax.set_xticklabels(_labels(ax.get_xticks()))
-    ax.yaxis.set_ticks(_ticks(np.nanmin(data), np.nanmax(data), "y"))
+    # Any other unit is drawn as it is (a current in "A" spans 1e-10): FLAT would hide its shape.
+    flat = FLAT if y_unit else 0.0
+    ax.yaxis.set_ticks(_ticks(np.nanmin(data), np.nanmax(data), "y", flat))
     ax.set_yticklabels(_labels(ax.get_yticks()))
     fig.set_layout_engine("tight")
     return encode(fig, spec.dpi, spec.image_format)
