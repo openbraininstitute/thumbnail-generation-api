@@ -6,7 +6,8 @@ import pytest
 
 from app.domain.errors import DomainError, ErrorCode
 from app.domain.preview import EntityRoute, RenderSpec
-from app.rendering import RENDERERS, nwb
+from app.rendering import nwb
+from app.rendering.registry import RENDERERS
 
 from tests.support import DATA
 

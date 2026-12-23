@@ -13,8 +13,9 @@ from PIL import Image as PILImage
 
 from app.api.app import create_app
 from app.domain.errors import DomainError, ErrorCode
-from app.domain.preview import Asset, Caller, EntityRoute
-from app.settings import ApiSettings, RenderSettings, Settings
+from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
+from app.rendering.nwb import RangedRender
+from app.settings import ApiSettings, EntitycoreSettings, RenderSettings, Settings
 
 DATA = Path(__file__).parent / "fixtures" / "data"
 GOLDEN = Path(__file__).parent / "fixtures" / "golden"
@@ -46,6 +47,7 @@ class FakeEntityCore:
         self.readers: set[str] = {MEMBER}
         self.model_traces: dict[UUID, tuple[UUID, UUID]] = {}  # entity -> (result, asset)
         self.refusal: ErrorCode | None = None
+        self.in_place_calls = 0
         self.asset_calls = 0
         self.content_calls = 0
 
@@ -85,6 +87,20 @@ class FakeEntityCore:
         self._check(caller)
         return self.files[asset.id][3]
 
+    async def drawn_in_place(
+        self,
+        caller: Caller,
+        route: EntityRoute,
+        entity_id: UUID,
+        asset: Asset,
+        render: RangedRender,
+        spec: RenderSpec,
+        until: float,
+    ) -> bytes:
+        self.in_place_calls += 1
+        self._check(caller)
+        return render(io.BytesIO(self.files[asset.id][3]), spec)
+
     async def model_trace(self, caller: Caller, entity_id: UUID) -> tuple[UUID, Asset]:
         self.asset_calls += 1
         self._check(caller)
@@ -94,11 +110,20 @@ class FakeEntityCore:
         return result_id, self.files[asset_id][2]
 
 
-def settings(*, app_version: str | None = None, commit_sha: str | None = None) -> Settings:
+def settings(
+    *,
+    app_version: str | None = None,
+    commit_sha: str | None = None,
+    max_asset_bytes: int | None = None,
+) -> Settings:
     """Test settings: no base path. The release values go through validation, as from the env."""
     api = ApiSettings(base_path="", cors_origins=["http://localhost:3000"])
     return Settings(
-        api=api, render=RenderSettings(), app_version=app_version, commit_sha=commit_sha
+        api=api,
+        entitycore=EntitycoreSettings(max_asset_bytes=max_asset_bytes),
+        render=RenderSettings(),
+        app_version=app_version,
+        commit_sha=commit_sha,
     )
 
 

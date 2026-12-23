@@ -1,4 +1,4 @@
-"""Sweeps padded with NaN (VU datasets) are drawn over their own time, not the padded length."""
+"""Sweeps padded with NaN (VU datasets) end at their last sample; long sweeps are thinned."""
 
 import io
 
@@ -9,7 +9,8 @@ from PIL import Image as PILImage
 
 from app.domain.errors import DomainError, ErrorCode
 from app.domain.preview import EntityRoute, RenderSpec
-from app.rendering import RENDERERS
+from app.rendering import ephys
+from app.rendering.registry import RENDERERS
 
 from tests.support import same_pixels
 
@@ -49,6 +50,18 @@ def test_a_trace_without_samples_is_unreadable() -> None:
     with pytest.raises(DomainError) as caught:
         render(np.full(100, np.nan))
     assert caught.value.code is ErrorCode.AssetUnreadable
+
+
+def test_a_thinned_sweep_draws_what_the_full_sweep_draws(monkeypatch: pytest.MonkeyPatch) -> None:
+    rng = np.random.default_rng(1)
+    volts = sweep()[np.arange(400_000) % 6_500] + 0.002 * rng.standard_normal(400_000)
+    thinned = render(volts)
+    monkeypatch.setattr(ephys, "MAX_POINTS", volts.size)  # draw every sample
+    full = render(volts)
+
+    assert not same_pixels(thinned, full)  # the thinning ran (it bounds the memory)
+    # only anti-aliasing at the band's edges differs (0.12% of pixels here)
+    assert (np.abs(gray(thinned) - gray(full)) > 64).mean() < 0.005
 
 
 def test_nan_at_the_start_and_in_the_middle_keeps_the_y_axis() -> None:

@@ -10,7 +10,7 @@ import pytest
 from PIL import Image as PILImage
 
 from app.domain.preview import EntityRoute, ImageFormat, RenderSpec
-from app.rendering import RENDERERS
+from app.rendering.registry import RENDERERS
 
 from tests.support import DATA, GOLDEN, same_pixels
 

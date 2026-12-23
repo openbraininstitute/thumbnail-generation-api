@@ -1,6 +1,5 @@
 """Electrical cell recording (NWB) → one sweep of the response, in mV or pA over ms."""
 
-import io
 from typing import Any, cast
 
 import h5py
@@ -13,7 +12,9 @@ from app.domain.preview import RenderSpec
 from app.domain.types import Value
 from app.rendering.common import encode, new_figure, parsed, unreadable
 from app.rendering.nwb import (
+    Source,
     attribute,
+    opened,
     read_array,
     select_element,
     select_protocol,
@@ -22,6 +23,10 @@ from app.rendering.nwb import (
 
 FIGSIZE = (6, 4)
 FONTSIZE = 16
+# Points drawn at most. matplotlib costs ~90 B per point (3 GB for a 32M-sample sweep); an image is
+# at most 3600 px wide (6 in x 600 dpi), so more points add memory, not pixels. Real sweeps (12k-30k
+# samples) stay under it and are drawn as they are.
+MAX_POINTS = 100_000
 # A y range under this many mV or pA is drawn flat: 3-decimal labels are up to 0.0005 off, within
 # 2% of the span (see _labels) only from here.
 FLAT = 0.025
@@ -37,13 +42,13 @@ class Trace(Value):
     rate: float
 
 
-def read_trace(content: bytes) -> Trace:
+def read_trace(content: Source) -> Trace:
     """The trace to draw, from an LNMC data-organization NWB file or a generic one.
 
     Raises:
         DomainError: ``ASSET_UNREADABLE`` when an expected group or attribute is missing.
     """
-    with h5py.File(io.BytesIO(content), "r") as h5:
+    with opened(content) as h5:
         try:
             response = _lnmc_response(h5)
         except KeyError as error:  # no LNMC group: the generic layout
@@ -103,6 +108,31 @@ def _ticks(start: float, end: float, axis: str, flat: float = FLAT) -> NDArray[A
     return np.linspace(start, end, 5)
 
 
+def _thin(data: NDArray[Any], points: int) -> tuple[NDArray[Any], NDArray[Any]]:
+    """Sample indices and values to draw: all, or each bin's min and max (min-max decimation).
+
+    Bins are far narrower than a pixel, so the line covers the same pixels; the trace's min, max
+    and the first and last sample's positions are kept, so the axes do not change.
+
+    Examples:
+        >>> index, values = _thin(np.array([0.0, 5.0, 1.0, 4.0, 2.0, 3.0]), points=4)
+        >>> index.tolist(), values.tolist()
+        ([0, 2, 3, 5], [0.0, 5.0, 2.0, 4.0])
+        >>> nan = np.nan  # skipped in a bin; a bin of only NaN stays a gap
+        >>> _thin(np.array([0.0, nan, nan, nan, nan, 9.0, 3.0, 4.0]), points=6)[1].tolist()
+        [0.0, 0.0, nan, nan, 3.0, 9.0]
+        >>> _thin(np.array([1.0, 2.0]), points=4)[1].tolist()  # short: as it is
+        [1.0, 2.0]
+    """
+    if data.size <= points:
+        return np.arange(data.size), data
+    starts = np.linspace(0, data.size, points // 2, endpoint=False).astype(np.intp)
+    index = np.column_stack([starts, np.append(starts[1:], data.size) - 1]).ravel()
+    # fmin/fmax skip NaN, so the y range stays exact; a bin of only NaN stays a gap
+    values = np.column_stack([np.fmin.reduceat(data, starts), np.fmax.reduceat(data, starts)])
+    return index, values.ravel()
+
+
 def _labels(ticks: NDArray[Any]) -> list[str]:
     """Tick labels with the fewest decimals (up to 3) that keep them apart and on their ticks.
 
@@ -127,7 +157,7 @@ def _labels(ticks: NDArray[Any]) -> list[str]:
     return [f"{tick:2.3f}" for tick in np.round(ticks, 3) + 0.0]
 
 
-def render(content: bytes, spec: RenderSpec) -> bytes:
+def render(content: Source, spec: RenderSpec) -> bytes:
     """Draw the response trace in ``content`` (an NWB file).
 
     Raises:
@@ -146,7 +176,12 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     # Some datasets (VU) pad short sweeps with NaN: end the time axis at the trace's last sample.
     data = data[: finite.size - int(finite[::-1].argmax())]
     npoints = data.shape[0]
-    timestamps = 1000 * np.linspace(0, npoints / trace.rate, npoints)
+    index, data = _thin(data, MAX_POINTS)
+    # np.linspace(0, duration, npoints)[index] bit for bit (as its pixels), without its 8 B a sample
+    duration = npoints / trace.rate
+    seconds = index * (duration / max(npoints - 1, 1))
+    seconds[-1] = duration if npoints > 1 else 0.0  # linspace ends exactly on its stop
+    timestamps = 1000 * seconds
 
     fig, ax = new_figure(figsize=FIGSIZE)
     ax.tick_params(labelsize=FONTSIZE)
