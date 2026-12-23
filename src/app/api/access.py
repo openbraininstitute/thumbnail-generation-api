@@ -22,7 +22,8 @@ def forwarded_plan(request: Request) -> Plan | None:
     """The plan the check read: a miss then reads entitycore's metadata once, not twice.
 
     Trusted: nginx sets the header on every request it proxies (``includes/proxy.conf``), and
-    the download still goes to entitycore with the caller's token.
+    a download still goes to entitycore with the caller's token (a drawing in progress is joined
+    without one, as a cached image is sent).
     """
     value = request.headers.get(PLAN_HEADER)
     return Plan.model_validate_json(base64.urlsafe_b64decode(value)) if value else None

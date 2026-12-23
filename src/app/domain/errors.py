@@ -14,14 +14,15 @@ class ErrorCode(StrEnum):
     BadUserInput = "BAD_USER_INPUT"  # a query, path or header value was refused
     NotFound = "NOT_FOUND"  # no such route
     AssetNotFound = "ASSET_NOT_FOUND"  # missing, or not readable by the caller
-    AssetNotReady = "ASSET_NOT_READY"  # entitycore 409: still uploading
+    AssetNotReady = "ASSET_NOT_READY"  # still uploading (entitycore 409) or being drawn
     AssetTooLarge = "ASSET_TOO_LARGE"  # over ENTITY_CORE_MAX_ASSET_BYTES
     AssetUnreadable = "ASSET_UNREADABLE"  # not the SWC/NWB/JSON the renderer reads
     ContentEmpty = "CONTENT_EMPTY"  # the asset has no bytes
     PlotDataNotFound = "PLOT_DATA_NOT_FOUND"  # no data for the asked target
     ValidationResultNotFound = "VALIDATION_RESULT_NOT_FOUND"  # no model-trace thumbnail
     EntitycoreUnavailable = "ENTITYCORE_UNAVAILABLE"  # timeout, network, 5xx or 429
-    # nginx could not run the access check (entitycore or the app down), or the queue is too long
+    # nginx could not run the access check (entitycore or the app down), too many drawings, or one
+    # past its deadline
     ServiceUnavailable = "SERVICE_UNAVAILABLE"
     Internal = "INTERNAL"  # a crash; its text never reaches a client
 

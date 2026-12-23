@@ -164,10 +164,10 @@ class EntitycoreSettings(BaseSettings):
         default=30.0, gt=0, description="Per step (connect, read, write) of a call to entitycore."
     )
     download_seconds: float = Field(
-        default=60.0,
-        gt=0,
-        description="Whole download of one file, or wait and drawing of one read with range "
-        "requests; below nginx's proxy_read_timeout (120 s).",
+        default=300.0,
+        ge=5,
+        description="Whole download of one file, or drawing of one read with range requests; the "
+        "request does not wait for it (RENDER_ANSWER_SECONDS).",
     )
     max_connections: int = Field(
         default=32,
@@ -203,6 +203,13 @@ class RenderSettings(BaseSettings):
         default=16,
         ge=1,
         description="Files one process downloads at once; the others wait.",
+    )
+    answer_seconds: float = Field(
+        default=20.0,
+        gt=0,
+        le=100,
+        description="A request waits this long for its image, then gets ASSET_NOT_READY and the "
+        "drawing goes on; below nginx's proxy_read_timeout (120 s).",
     )
     memory_bytes: int = Field(
         default=512 * MIB,

@@ -26,9 +26,6 @@ log = get_logger("http.entitycore")
 THUMBNAIL_VALIDATION = "thumbnail"  # validation result holding a model's trace
 MODEL_TRACE_MEDIA_TYPE = "image/png"
 REDIRECTS = frozenset({301, 302, 303, 307, 308})
-# No drawing in place starts with less time left. anyio, cancelled while a worker process starts,
-# leaves it running for good; a start took up to 1.6 s on 2 busy CPUs (0.1 s idle, measured).
-WORKER_START_SECONDS = 5.0
 
 
 def asset_of(row: Mapping[str, Any]) -> Asset:
@@ -53,7 +50,8 @@ class HttpEntityCore:
         client: The process's HTTP client (the caller owns and closes it).
         base_url: Root of the entitycore API.
         max_asset_bytes: Largest asset downloaded.
-        download_seconds: Deadline of one whole download (httpx's timeout is per read).
+        download_seconds: Deadline of one whole download, or of one drawing in place (httpx's
+            timeout is per read).
         ranged: Routes drawn in place (:meth:`drawn_in_place`): no size limit, as a file is not
             loaded whole.
     """
@@ -64,7 +62,7 @@ class HttpEntityCore:
         *,
         base_url: str,
         max_asset_bytes: int,
-        download_seconds: float = 60.0,
+        download_seconds: float = 300.0,
         ranged: frozenset[EntityRoute] = frozenset(),
     ) -> None:
         """Store the configuration."""
@@ -97,31 +95,34 @@ class HttpEntityCore:
         asset: Asset,
         render: RangedRender,
         spec: RenderSpec,
-        until: float,
     ) -> bytes:
         """``render`` of the asset, read with range requests in a worker process (no size limit).
 
-        Cancelled (by the use case's deadline, ``until``), it kills the worker.
+        The deadline (or a cancel) kills the worker. It starts here, not in the queue: anyio,
+        cancelled while a worker process starts (up to 1.6 s, measured), leaves it running for good.
 
         Raises:
-            TimeoutError: Under :data:`WORKER_START_SECONDS` left before ``until``.
             DomainError: ``CONTENT_EMPTY`` for no bytes; ``ASSET_TOO_LARGE`` if storage sends only
                 whole files; entitycore or storage refused; ``ENTITYCORE_UNAVAILABLE`` on a
-                network error; the renderer's.
+                network error; ``SERVICE_UNAVAILABLE`` past the deadline; the renderer's.
         """
         ensure(asset.size > 0, ErrorCode.ContentEmpty, "The asset has no content")
         location = await self._location(caller, route, entity_id, asset)
-        ensure(until - asyncio.get_running_loop().time() > WORKER_START_SECONDS, TimeoutError)
         try:
-            image, requests, fetched = await anyio.to_process.run_sync(
-                ranges.draw,
-                render,
-                location,
-                asset.size,
-                spec,
-                self._deadline,
-                cancellable=True,
-            )
+            async with asyncio.timeout(self._deadline):
+                image, requests, fetched = await anyio.to_process.run_sync(
+                    ranges.draw,
+                    render,
+                    location,
+                    asset.size,
+                    spec,
+                    self._client.timeout.read,  # per step: a dead connection ends early
+                    cancellable=True,
+                )
+        except TimeoutError as error:
+            message = "The file was not drawn in time, try again later"
+            late = DomainError(ErrorCode.ServiceUnavailable, message, seconds=self._deadline)
+            match_error(error, {TimeoutError: lambda _: late})
         except DomainError as error:  # the 4xx says what; the log, why
             why = getattr(error, "__notes__", [])
             log.warning("drawing in place failed", code=error.code.value, why=why, size=asset.size)
@@ -143,7 +144,7 @@ class HttpEntityCore:
         chunks: list[bytes] = []
         total = 0
         try:
-            # A slow storage stream would hold its slot and memory after nginx's 504.
+            # A slow storage stream would hold its slot and memory for good.
             async with asyncio.timeout(self._deadline):
                 # No Authorization: the URL is presigned (storage refuses two auths).
                 async with self._client.stream("GET", location) as stored:

@@ -1,6 +1,5 @@
 """Preview use cases: ``plan`` reads the asset's metadata (ETag, size); ``draw`` renders it."""
 
-import asyncio
 import time
 from uuid import UUID
 
@@ -8,9 +7,8 @@ import anyio
 import anyio.to_thread
 
 from app.application.admission import Admission
+from app.application.drawings import Drawings
 from app.application.ports import EntityCore
-from app.domain.errors import DomainError, ErrorCode
-from app.domain.guards import match_error
 from app.domain.preview import Asset, Caller, EntityRoute, RenderSpec
 from app.domain.types import Value
 from app.rendering.nwb import RangedRender
@@ -68,21 +66,21 @@ class Previews:
         concurrency: int,
         admission: Admission,
         download_limit: int,
-        in_place_seconds: float,
+        answer_seconds: float,
     ) -> None:
         """``concurrency``: renders at once; ``admission``: memory and downloads in flight.
 
         ``download_limit``: a larger file of a ``RANGED`` type is read in place, with range
         requests. Not a smaller one: one download is faster than its 5-16 round trips (0.05 s
-        against 0.15-0.5 s at 20 ms each, measured). ``in_place_seconds``: deadline of such a
-        drawing, its wait included.
+        against 0.15-0.5 s at 20 ms each, measured). ``answer_seconds``: a request waits this long
+        for its image, then is told to ask again.
         """
         self._entitycore = entitycore
         self._download_limit = download_limit
         self._in_place = anyio.CapacityLimiter(1)
-        self._in_place_seconds = in_place_seconds
         self._limiter = anyio.CapacityLimiter(concurrency)
         self._admission = admission
+        self._drawings = Drawings(answer_seconds=answer_seconds)
 
     async def plan(
         self, caller: Caller, route: EntityRoute, entity_id: UUID, asset_id: UUID, spec: RenderSpec
@@ -122,8 +120,16 @@ class Previews:
         """The image bytes of ``plan``: the file drawn by its renderer, or the stored PNG.
 
         Raises:
-            DomainError: Download refused or too large, file unreadable.
+            DomainError: ``ASSET_NOT_READY`` while it is still being drawn; download refused or
+                too large, file unreadable.
         """
+        return await self._drawings.image(plan.key, lambda: self._draw(caller, plan))
+
+    async def close(self) -> None:
+        """Stop the drawings (at shutdown)."""
+        await self._drawings.close()
+
+    async def _draw(self, caller: Caller, plan: Plan) -> bytes:
         ranged = RANGED.get(plan.route)
         if ranged is not None and plan.asset.size > self._download_limit:
             return await self._drawn_in_place(caller, plan, ranged)
@@ -146,28 +152,12 @@ class Previews:
         the longest sweep (measured in the image). It lives as long as the app process: anyio stops
         idle workers only when it starts another. A queued drawing waits before admission, so it
         holds no download slot that a small file needs.
-
-        One deadline for the wait and the drawing: granian does not cancel a request whose caller
-        left, so without it a long queue goes on after nginx's 504.
-
-        Raises:
-            DomainError: ``SERVICE_UNAVAILABLE`` past the deadline, or too near it to start; as
-                ``drawn_in_place``.
         """
         queued = time.perf_counter()
-        until = asyncio.get_running_loop().time() + self._in_place_seconds
-        try:
-            async with asyncio.timeout_at(until), self._in_place:
-                record("render_wait", queued)
-                async with self._admission.drawing(plan.asset.size, in_place=True):
-                    with phase("render"):
-                        return await self._entitycore.drawn_in_place(
-                            caller, plan.route, plan.entity_id, plan.asset, render, plan.spec, until
-                        )
-        except TimeoutError as error:
-            late = DomainError(
-                ErrorCode.ServiceUnavailable,
-                "The file was not drawn in time, try again later",
-                seconds=self._in_place_seconds,
-            )
-            match_error(error, {TimeoutError: lambda _: late})
+        async with self._in_place:
+            record("render_wait", queued)
+            async with self._admission.drawing(plan.asset.size, in_place=True):
+                with phase("render"):
+                    return await self._entitycore.drawn_in_place(
+                        caller, plan.route, plan.entity_id, plan.asset, render, plan.spec
+                    )

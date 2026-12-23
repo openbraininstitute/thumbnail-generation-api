@@ -95,7 +95,6 @@ class FakeEntityCore:
         asset: Asset,
         render: RangedRender,
         spec: RenderSpec,
-        until: float,
     ) -> bytes:
         self.in_place_calls += 1
         self._check(caller)
@@ -115,13 +114,14 @@ def settings(
     app_version: str | None = None,
     commit_sha: str | None = None,
     max_asset_bytes: int | None = None,
+    answer_seconds: float = 20.0,
 ) -> Settings:
     """Test settings: no base path. The release values go through validation, as from the env."""
     api = ApiSettings(base_path="", cors_origins=["http://localhost:3000"])
     return Settings(
         api=api,
         entitycore=EntitycoreSettings(max_asset_bytes=max_asset_bytes),
-        render=RenderSettings(),
+        render=RenderSettings(answer_seconds=answer_seconds),
         app_version=app_version,
         commit_sha=commit_sha,
     )
