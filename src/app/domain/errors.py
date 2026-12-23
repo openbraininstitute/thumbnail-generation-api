@@ -21,7 +21,7 @@ class ErrorCode(StrEnum):
     PlotDataNotFound = "PLOT_DATA_NOT_FOUND"  # no data for the asked target
     ValidationResultNotFound = "VALIDATION_RESULT_NOT_FOUND"  # no model-trace thumbnail
     EntitycoreUnavailable = "ENTITYCORE_UNAVAILABLE"  # timeout, network, 5xx or 429
-    # nginx: the access check could not run (entitycore or the app down)
+    # nginx could not run the access check (entitycore or the app down), or the queue is too long
     ServiceUnavailable = "SERVICE_UNAVAILABLE"
     Internal = "INTERNAL"  # a crash; its text never reaches a client
 
@@ -46,3 +46,18 @@ class DomainError(Exception):
         self.code = code
         self.message = message
         self.details: dict[str, object] = details
+
+    def __reduce__(
+        self,
+    ) -> tuple[type[DomainError], tuple[ErrorCode, str], dict[str, object]]:
+        """Pickle by its fields and notes, so it crosses back from a worker process.
+
+        Examples:
+            >>> import pickle
+            >>> sent = DomainError(ErrorCode.AssetTooLarge, "m", limit=1)
+            >>> sent.add_note("why")
+            >>> error = pickle.loads(pickle.dumps(sent))
+            >>> error.code.value, error.message, error.details, error.__notes__
+            ('ASSET_TOO_LARGE', 'm', {'limit': 1}, ['why'])
+        """
+        return DomainError, (self.code, self.message), self.__dict__

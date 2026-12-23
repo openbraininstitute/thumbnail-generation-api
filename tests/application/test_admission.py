@@ -2,7 +2,7 @@
 
 import asyncio
 
-from app.application.admission import MEMORY_FACTOR, Admission
+from app.application.admission import IN_PLACE_BYTES, MEMORY_FACTOR, Admission
 
 
 async def burst(admission: Admission, sizes: list[int]) -> tuple[int, int]:
@@ -89,3 +89,11 @@ async def test_a_cancelled_waiter_does_not_block_the_queue() -> None:
     release.set()
     await holder
     assert admission.in_use == 0
+
+
+async def test_a_file_read_in_place_costs_the_same_whatever_its_size() -> None:
+    admission = Admission(memory_bytes=4 * IN_PLACE_BYTES, downloads=10)
+    async with admission.drawing(10**12, in_place=True):
+        assert admission.in_use == IN_PLACE_BYTES  # not the whole budget: others still run
+    async with admission.drawing(10**12):
+        assert admission.in_use == 4 * IN_PLACE_BYTES  # downloaded whole: runs alone

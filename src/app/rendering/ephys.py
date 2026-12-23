@@ -1,6 +1,5 @@
 """Electrical cell recording (NWB) → one sweep of the response, in mV or pA over ms."""
 
-import io
 from typing import Any, cast
 
 import h5py
@@ -13,7 +12,9 @@ from app.domain.preview import RenderSpec
 from app.domain.types import Value
 from app.rendering.common import encode, new_figure, parsed, unreadable
 from app.rendering.nwb import (
+    Source,
     attribute,
+    opened,
     read_array,
     select_element,
     select_protocol,
@@ -41,13 +42,13 @@ class Trace(Value):
     rate: float
 
 
-def read_trace(content: bytes) -> Trace:
+def read_trace(content: Source) -> Trace:
     """The trace to draw, from an LNMC data-organization NWB file or a generic one.
 
     Raises:
         DomainError: ``ASSET_UNREADABLE`` when an expected group or attribute is missing.
     """
-    with h5py.File(io.BytesIO(content), "r") as h5:
+    with opened(content) as h5:
         try:
             response = _lnmc_response(h5)
         except KeyError as error:  # no LNMC group: the generic layout
@@ -156,7 +157,7 @@ def _labels(ticks: NDArray[Any]) -> list[str]:
     return [f"{tick:2.3f}" for tick in np.round(ticks, 3) + 0.0]
 
 
-def render(content: bytes, spec: RenderSpec) -> bytes:
+def render(content: Source, spec: RenderSpec) -> bytes:
     """Draw the response trace in ``content`` (an NWB file).
 
     Raises:
