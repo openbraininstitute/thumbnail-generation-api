@@ -76,3 +76,18 @@ def test_derivatives_are_the_old_ones() -> None:
     array = recording(7, 3000, 1, 1.0)[:, 0]
     old = np.array(old_compute_derivatives(array), dtype=np.float32)
     assert old.tobytes() == ion_channel.compute_derivatives(array).tobytes()
+
+
+@pytest.mark.parametrize(
+    "values",
+    [
+        [1, 1 + 2**-23],  # a tie: halfway between two float32
+        [1 + 2**-23, 1 + 2**-22],
+        [0, 0],
+        [1e-45, 3e38, 7],
+        [1, float("inf")],
+    ],
+)
+def test_the_mean_is_the_exact_one(values: list[float]) -> None:
+    array = np.array(values, dtype=np.float32)
+    assert ion_channel.exact_mean(array) == statistics.mean(list(array))  # ty: ignore[invalid-argument-type]

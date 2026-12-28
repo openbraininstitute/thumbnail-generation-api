@@ -60,7 +60,7 @@ class ProjectContext(BaseModel):
     project_id: UUID | None = None
 
 
-def caller_of(
+async def caller_of(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     context: Annotated[ProjectContext, Header()],
 ) -> Caller:
@@ -80,7 +80,7 @@ def caller_of(
     )
 
 
-def previews_of(request: Request) -> Previews:
+async def previews_of(request: Request) -> Previews:
     """The process's preview use cases (made in the app lifespan)."""
     return request.app.state.previews
 

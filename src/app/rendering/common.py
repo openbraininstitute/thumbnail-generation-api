@@ -1,16 +1,11 @@
-"""Shared by renderers: a thread-safe figure, the encoder, the parse boundary.
-
-Figures use the object API (``Figure`` + Agg), not ``pyplot``, which is not thread-safe.
-"""
+"""Shared by renderers: the encoder, the parse boundary."""
 
 import io
 from collections.abc import Callable
 from typing import NoReturn
 
 import matplotlib as mpl
-from matplotlib.axes import Axes
-from matplotlib.backends.backend_agg import FigureCanvasAgg
-from matplotlib.figure import Figure
+from matplotlib.image import imsave
 
 from app.domain.errors import DomainError, ErrorCode
 from app.domain.guards import match_error
@@ -21,25 +16,25 @@ log = get_logger("render")
 
 mpl.use("agg")  # neurom imports pyplot; on a server there is no display backend to pick
 
-# PNG: fastest zlib level (much less CPU, a few bytes more). WebP: lossless keeps line art exact.
+# Both lossless: the pixels do not depend on these. Measured on the fixtures and on large files:
+# PNG level 2 takes level 1's time and makes files 25-50% smaller. WebP: 1.5-3x faster than Pillow's
+# defaults (quality 80, method 4) for files within 1.5% of their size; method 0 doubles the size.
 _PIL_KWARGS: dict[ImageFormat, dict[str, object]] = {
-    ImageFormat.PNG: {"compress_level": 1},
-    ImageFormat.WEBP: {"lossless": True},
+    ImageFormat.PNG: {"compress_level": 2},
+    ImageFormat.WEBP: {"lossless": True, "quality": 40, "method": 1},
 }
 
 
-def new_figure(figsize: tuple[float, float] | None = None) -> tuple[Figure, Axes]:
-    """A standalone figure with one axes, not registered with pyplot (safe on any thread)."""
-    fig = Figure(figsize=figsize)
-    FigureCanvasAgg(fig)  # so savefig can rasterize without pyplot
-    return fig, fig.add_subplot(1, 1, 1)
-
-
-def encode(fig: Figure, dpi: int | None, image_format: ImageFormat) -> bytes:
-    """The figure as image bytes; ``dpi=None`` is matplotlib's own resolution."""
+def image_bytes(pixels: memoryview, dpi: float, image_format: ImageFormat) -> bytes:
+    """Agg's RGBA buffer as image bytes, with the metadata ``savefig`` writes."""
     buffer = io.BytesIO()
-    fig.savefig(
-        buffer, dpi=dpi, format=image_format.value, pil_kwargs=dict(_PIL_KWARGS[image_format])
+    imsave(
+        buffer,
+        pixels,
+        format=image_format.value,
+        origin="upper",
+        dpi=dpi,
+        pil_kwargs=dict(_PIL_KWARGS[image_format]),
     )
     return buffer.getvalue()
 

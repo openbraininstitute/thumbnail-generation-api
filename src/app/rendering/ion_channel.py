@@ -11,13 +11,15 @@ from typing import Any, cast
 
 import h5py
 import numpy as np
+from matplotlib.lines import Line2D
 from numpy.typing import NDArray
 from palettable.cartocolors.sequential import TealGrn_7  # ty: ignore[import-not-found]
 
 from app.domain.guards import match_error
 from app.domain.preview import RenderSpec
 from app.logs import get_logger
-from app.rendering.common import encode, new_figure, parsed
+from app.rendering.canvas import Canvas, autoscaled
+from app.rendering.common import parsed
 from app.rendering.nwb import read_array
 
 log = get_logger("render.ion_channel")
@@ -49,10 +51,12 @@ def compute_derivatives(array: NDArray[np.float32]) -> NDArray[np.float32]:
 
 
 def exact_mean(values: NDArray[np.float32]) -> np.float32:
-    """``statistics.mean(list(values))`` for float32, exact, without a Fraction per value.
+    """``statistics.mean(list(values))`` for float32 values >= 0, exact, without their Fractions.
 
-    Each value is k * 2**e (integer k < 2**24); the k are summed per exponent in float64 (exact
-    under 2**29 values), then joined as one exact integer.
+    A float64 sum is off by far less than 1e-12 of itself, as no value is negative: when both ends
+    of that range round to one float32, it is the mean. Else (rare) the exact sum: each value is
+    k * 2**e (integer k < 2**24); the k are summed per exponent in float64 (exact under 2**29
+    values), then joined as one exact integer.
 
     Examples:
         >>> import statistics
@@ -63,6 +67,10 @@ def exact_mean(values: NDArray[np.float32]) -> np.float32:
     if not np.isfinite(values).all() or values.size >= 2**29:
         # Rare case: the plain statistics path.
         return np.float32(statistics.mean(list(values)))  # ty: ignore[invalid-argument-type]
+    mean = values.sum(dtype=np.float64) / values.size
+    low, high = np.float32(mean * (1 - 1e-12)), np.float32(mean * (1 + 1e-12))
+    if low == high:
+        return low
     mantissa, exponent = np.frexp(values)
     k = np.ldexp(mantissa, 24)  # whole numbers, |k| < 2**24 (float32 has a 24-bit significand)
     exponent = exponent.astype(np.int64) - 24
@@ -75,11 +83,11 @@ def exact_mean(values: NDArray[np.float32]) -> np.float32:
 
 def remove_suspicious_indexes(array: NDArray[Any], indexes: list[int]) -> NDArray[Any]:
     """Replace each point at ``indexes`` by the mean of its neighbours, in place, in order."""
-    count = len(array)
+    # memoryview: Python floats in and out, half the time of numpy's scalars. The same float32: a
+    # float64 sum of two float32, halved then rounded, is the float32 result.
+    cells, last = cast("memoryview[float]", memoryview(array)), len(array) - 1
     for index in indexes:
-        before = max(0, index - 1)
-        after = min(count - 1, index + 1)
-        array[index] = (array[before] + array[after]) / 2
+        cells[index] = (cells[max(index - 1, 0)] + cells[min(index + 1, last)]) / 2
     return array
 
 
@@ -115,14 +123,17 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     colormap = TealGrn_7.mpl_colormap
     npoints, nb_traces = data.shape[0], data.shape[1]
     x = np.arange(npoints)
-    fig, ax = new_figure(figsize=FIGSIZE)
-    for trace in range(nb_traces):
+    lines = [
         # max(…, 1): a single trace gets colour 0 instead of dividing by zero.
-        color = colormap(trace / max(nb_traces - 1, 1))
-        ax.plot(x, remove_artifacts(data, trace), color=color, linewidth=0.5)
-    ax.set_xticks([])
-    ax.set_yticks([])
-    for side in ("top", "right", "bottom", "left"):
-        ax.spines[side].set_visible(False)
-    fig.set_layout_engine("tight")
-    return encode(fig, spec.dpi, spec.image_format)
+        Line2D(
+            x,
+            remove_artifacts(data, trace),
+            color=colormap(trace / max(nb_traces - 1, 1)),
+            linewidth=0.5,
+        )
+        for trace in range(nb_traces)
+    ]
+    canvas = Canvas(spec, autoscaled(x, data), FIGSIZE)
+    for line in lines:
+        canvas.draw(line)
+    return canvas.encoded()

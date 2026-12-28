@@ -15,6 +15,7 @@ dependencies = [
     "kaleido==0.2.1",       # plotly's image export, pinned with plotly (golden images)
     # Not 3.11: it moves the ephys tick labels; needs a new golden set.
     "matplotlib>=3.10.9,<3.11",
+    "morphio>=3.5.1",        # neurom's SWC reader, used directly
     "neurom>=4.0.6",
     "numpy>=2.5.4",
     "palettable>=3.3.3",

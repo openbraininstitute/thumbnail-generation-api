@@ -6,6 +6,7 @@ generated types after them.
 
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
+from threading import Thread
 
 import anyio.to_thread
 import httpx2
@@ -22,6 +23,7 @@ from app.application.previews import Previews
 from app.infrastructure.entitycore import HttpEntityCore
 from app.logs import SERVICE, configure_from, get_logger, package_version
 from app.rendering.registry import RANGED, warm_up
+from app.rendering.simulation import start_chromium
 from app.settings import Settings, get_settings
 
 log = get_logger("api")
@@ -87,6 +89,8 @@ def create_app(settings: Settings | None = None, entitycore: EntityCore | None =
             in_place_seconds=settings.entitycore.download_seconds,
         )
         await anyio.to_thread.run_sync(warm_up)
+        # Not awaited: the other previews do not need it.
+        Thread(target=start_chromium, name="start-chromium", daemon=True).start()
         log.info("started", version=release, commit=settings.commit_sha, base_path=base)
         try:
             yield

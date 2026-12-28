@@ -5,9 +5,11 @@ A new entity type is one module and one line in :data:`RENDERERS`. Model traces 
 
 from collections.abc import Callable, Mapping
 
-from app.domain.preview import EntityRoute, ImageFormat, RenderSpec
+import numpy as np
+
+from app.domain.preview import EntityRoute, RenderSpec
 from app.rendering import ephys, ion_channel, morphology, simulation
-from app.rendering.common import encode, new_figure
+from app.rendering.canvas import Axis, LabelledCanvas, autoscaled
 from app.rendering.nwb import RangedRender
 
 type Render = Callable[[bytes, RenderSpec], bytes]
@@ -29,7 +31,9 @@ RANGED: Mapping[EntityRoute, RangedRender] = {
 
 
 def warm_up() -> None:
-    """Draw one tiny figure at start-up, so the first caller does not pay for the font cache."""
-    fig, ax = new_figure()
-    ax.plot([0, 1], [0, 1])
-    encode(fig, None, ImageFormat.PNG)
+    """Draw one tiny labelled image, so the first caller does not pay for the font cache."""
+    ends = np.array([0.0, 1.0])
+    axis = Axis(ends, ["0", "1"], "ms")
+    LabelledCanvas(
+        RenderSpec(), autoscaled(ends, ends[:, np.newaxis]), (2, 2), axis, axis, ephys.FONTSIZE
+    ).encoded()

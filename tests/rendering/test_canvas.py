@@ -1,0 +1,189 @@
+"""The canvas draws matplotlib's pixels: each renderer against its old code, on random files.
+
+The references below are the old renderers, with matplotlib's ``Figure`` and ``Axes``.
+"""
+
+import io
+import timeit
+from collections.abc import Callable
+from typing import cast
+
+import h5py
+import neurom
+import numpy as np
+import pytest
+from matplotlib.axes import Axes
+from matplotlib.figure import Figure
+from neurom.view import matplotlib_impl
+from palettable.cartocolors.sequential import TealGrn_7  # ty: ignore[import-not-found]
+
+from app.domain.preview import RenderSpec
+from app.rendering import ephys, ion_channel, morphology
+from app.rendering.canvas import autoscaled
+from app.rendering.ephys import _labels, _ticks
+
+from tests.support import DATA, same_pixels
+
+DPIS = (None, 100, 72, 33, 157, 300)  # 72: half the ticks and frames fall on half a pixel
+
+
+def drawn(
+    draw: Callable[[Axes], None], spec: RenderSpec, figsize: tuple[float, float] | None = None
+) -> bytes:
+    fig = Figure(figsize=figsize)
+    draw(fig.add_subplot(1, 1, 1))
+    fig.set_layout_engine("tight")
+    buffer = io.BytesIO()
+    fig.savefig(
+        buffer, dpi=spec.dpi or "figure", format="png", pil_kwargs={"compress_level": 2}
+    )  # the canvas's level: only the drawing differs
+    return buffer.getvalue()
+
+
+def old_morphology(content: bytes, spec: RenderSpec) -> bytes:
+    def draw(ax: Axes) -> None:
+        swc = neurom.load_morphology(io.StringIO(content.decode()), reader="swc")
+        matplotlib_impl.plot_morph(swc, ax)
+        ax.set_title("")
+        ax.set_aspect("equal")
+        ax.set_axis_off()
+        x, y, width, height = ax.dataLim.bounds
+        ax.set_xlim(x - 0.05, x + width + 0.05)
+        ax.set_ylim(y - 0.05, y + height + 0.05)
+
+    return drawn(draw, spec)
+
+
+def old_ion_channel(content: bytes, spec: RenderSpec) -> bytes:
+    def draw(ax: Axes) -> None:
+        data = ion_channel.read_activation(content)
+        traces = data.shape[1]
+        for trace in range(traces):
+            color = TealGrn_7.mpl_colormap(trace / max(traces - 1, 1))
+            values = ion_channel.remove_artifacts(data, trace)
+            ax.plot(np.arange(len(data)), values, color=color, linewidth=0.5)
+        ax.set_axis_off()
+
+    return drawn(draw, spec, (6, 4))
+
+
+def old_ephys(content: bytes, spec: RenderSpec) -> bytes:
+    def draw(ax: Axes) -> None:
+        trace = ephys.read_trace(content)
+        data = trace.data * 1e3
+        times = 1000 * np.linspace(0, len(data) / trace.rate, len(data))
+        ax.tick_params(labelsize=16)
+        ax.plot(times, data, color="black")
+        ax.set_xlabel("ms", fontsize=16)
+        ax.set_ylabel("mV", fontsize=16)
+        ax.xaxis.set_ticks(_ticks(times.min(), times.max(), "x"))
+        ax.set_xticklabels(_labels(ax.get_xticks()))
+        ax.yaxis.set_ticks(_ticks(data.min(), data.max(), "y"))
+        ax.set_yticklabels(_labels(ax.get_yticks()))
+
+    return drawn(draw, spec, (6, 4))
+
+
+def swc_file(rng: np.random.Generator) -> bytes:
+    """A soma of one point or a stack of cylinders, and branching neurites of every type."""
+    rows = [(1, *rng.normal(size=3) * 100, 1 + rng.random() * 5, -1)]
+
+    def add(kind: int, step: np.ndarray, radius: float, parent: int) -> int:
+        x, y, z = np.add(rows[parent - 1][1:4], step)
+        rows.append((kind, x, y, z, radius, parent))
+        return len(rows)
+
+    for _ in range(rng.integers(0, 5)):
+        add(1, rng.normal(size=3) * 4, 1 + rng.random() * 5, len(rows))
+    for kind in (2, 3, 4, *rng.integers(5, 9, size=2)):
+        tips = [1]
+        for _ in range(rng.integers(1, 7)):
+            tip = tips.pop(rng.integers(len(tips)))
+            for _ in range(rng.integers(1, 15)):
+                step = rng.normal(size=3) * 10
+                step[rng.integers(3)] *= rng.integers(2)  # horizontal and vertical ones too
+                tip = add(int(kind), step, abs(rng.normal()) + 0.01, tip)
+            tips += [tip, tip]
+    lines = (" ".join(map(str, (i, *row))) for i, row in enumerate(rows, start=1))
+    return "\n".join(lines).encode()
+
+
+def nwb_file(name: str, data: np.ndarray, **attributes: object) -> bytes:
+    buffer = io.BytesIO()
+    with h5py.File(buffer, "w") as h5:
+        group = cast("h5py.Group", h5.create_group(name))
+        group.create_dataset("data", data=data).attrs.update(attributes)
+        group.create_dataset("starting_time", data=0.0).attrs["rate"] = 20_000.0
+    return buffer.getvalue()
+
+
+def ion_channel_file(rng: np.random.Generator) -> bytes:
+    shape = int(rng.choice([1, 2, 50, 3000])), int(rng.integers(1, 9))
+    data = rng.normal(size=shape).cumsum(axis=0) * 10.0 ** rng.integers(-12, 3)
+    data[rng.integers(shape[0], size=3)] *= 30  # artifacts
+    name = "acquisition/timeseries/Activation/repetitions/repetition1"
+    return nwb_file(name, data.astype(np.float32))
+
+
+def ephys_file(rng: np.random.Generator) -> bytes:
+    samples = int(rng.choice([1, 2, 50, 6500, 30_000]))
+    data = rng.normal(size=samples).cumsum() * 10.0 ** rng.integers(-7, 0) - 0.07
+    return nwb_file("acquisition/ic", data, unit="volts", conversion=1.0)
+
+
+@pytest.mark.parametrize("exponent", range(-20, 6))
+def test_same_limits_as_matplotlib(exponent: int) -> None:
+    """From a line that is flat to the last digits to a steep one, with and without gaps."""
+    rng = np.random.default_rng(exponent + 20)
+    x = np.arange(50.0)
+    for middle in (0.0, -0.07, 3e5):
+        for gaps in (0, 10, 50):
+            y = middle + rng.normal(size=50) * 10.0**exponent
+            y[:gaps] = np.nan
+            ax = Figure().add_subplot()
+            ax.plot(x, y)
+            (x0, x1), (y0, y1) = ax.get_xlim(), ax.get_ylim()
+            assert list(autoscaled(x, y[:, np.newaxis]).extents) == [x0, y0, x1, y1]
+
+
+@pytest.mark.parametrize("seed", range(18))
+@pytest.mark.parametrize(
+    ("file", "render", "reference"),
+    [
+        (swc_file, morphology.render, old_morphology),
+        (ion_channel_file, ion_channel.render, old_ion_channel),
+        (ephys_file, ephys.render, old_ephys),
+    ],
+    ids=["morphology", "ion-channel", "ephys"],
+)
+def test_same_pixels_as_matplotlib(
+    file: Callable[[np.random.Generator], bytes],
+    render: Callable[[bytes, RenderSpec], bytes],
+    reference: Callable[[bytes, RenderSpec], bytes],
+    seed: int,
+) -> None:
+    content, spec = file(np.random.default_rng(seed)), RenderSpec(dpi=DPIS[seed % len(DPIS)])
+    assert same_pixels(render(content, spec), reference(content, spec))
+
+
+@pytest.mark.parametrize(
+    ("file", "render", "reference", "times"),
+    [
+        ("morphology.swc", morphology.render, old_morphology, 2.2),  # measured: 3.2
+        ("ion_channel_recording.nwb", ion_channel.render, old_ion_channel, 1.4),  # 1.9
+        ("correct_trace.nwb", ephys.render, old_ephys, 1.6),  # 2.3
+    ],
+)
+def test_faster_than_matplotlib(
+    file: str,
+    render: Callable[[bytes, RenderSpec], bytes],
+    reference: Callable[[bytes, RenderSpec], bytes],
+    times: float,
+) -> None:
+    """A ratio on one machine, not milliseconds: the same on a laptop and on a busy CI runner."""
+    content, spec = (DATA / file).read_bytes(), RenderSpec(dpi=100)
+    new, old = (
+        min(timeit.repeat(lambda draw=draw: draw(content, spec), number=1, repeat=7))
+        for draw in (render, reference)
+    )
+    assert old / new > times

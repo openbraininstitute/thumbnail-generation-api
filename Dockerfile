@@ -35,6 +35,7 @@ COPY nginx/ /etc/nginx/
 COPY supervisord.conf /etc/supervisor/supervisord.conf
 # The project alone, on top of the deps (already installed, uv skips them): a src/ edit makes only this
 # small layer new. Installed, not just copied, so importlib.metadata still finds the version (logs.py).
+# --refresh-package: uv's cache keys a local wheel on pyproject.toml only, so a src/ edit was left out.
 RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=cache,target=/root/.cache/uv \
     --mount=type=bind,source=pyproject.toml,target=/src/pyproject.toml \
@@ -42,17 +43,20 @@ RUN --mount=from=uv,source=/uv,target=/usr/local/bin/uv \
     --mount=type=bind,source=README.md,target=/src/README.md \
     --mount=type=bind,source=src,target=/src/src \
     cd /src && UV_PROJECT_ENVIRONMENT=/app/.venv UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never \
-    uv sync --locked --no-dev --no-editable --compile-bytecode
+    uv sync --locked --no-dev --no-editable --compile-bytecode \
+        --refresh-package thumbnail-generation-api
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     PYTHONDONTWRITEBYTECODE=1 \
     MPLBACKEND=agg \
     MPLCONFIGDIR=/tmp/matplotlib \
+    OPENBLAS_NUM_THREADS=1 \
     MALLOC_ARENA_MAX=2 \
     MALLOC_MMAP_THRESHOLD_=1048576 \
     MALLOC_TRIM_THRESHOLD_=1048576 \
     LOG_FORMAT=JSON
 COPY entrypoint.sh /entrypoint.sh
+# OPENBLAS_NUM_THREADS: numpy starts a thread per host CPU at import (0.3 s of 0.9), unused here.
 # MALLOC_*: give freed memory back to the system (glibc kept it after a burst, measured).
 # Fail the build, not the deploy, on an import error or a broken nginx config. /tmp ships empty.
 RUN MPLCONFIGDIR=/var/tmp/build-check python -c "import app.api.app" \
@@ -65,6 +69,7 @@ ENV APP_VERSION=${APP_VERSION} \
     COMMIT_SHA=${COMMIT_SHA}
 # The ECS task and its load balancer use port 80.
 EXPOSE 80
+# bash, not python: starting python every 10 s was most of the idle CPU.
 HEALTHCHECK --interval=10s --timeout=3s --start-period=20s --retries=3 \
-    CMD ["python", "-c", "import os, urllib.request; urllib.request.urlopen(f\"http://127.0.0.1{os.environ.get('BASE_PATH', '')}/health\", timeout=2)"]
+    CMD ["bash", "-c", "exec 3<>/dev/tcp/127.0.0.1/80 && printf 'GET %s/health HTTP/1.0\\r\\n\\r\\n' \"$BASE_PATH\" >&3 && read -r _ status _ <&3 && [ \"$status\" = 200 ]"]
 CMD ["/entrypoint.sh"]
