@@ -13,7 +13,7 @@ from pydantic import BaseModel
 from pydantic_core import to_json
 
 from app.domain.errors import ErrorCode
-from app.domain.guards import ensure
+from app.domain.guards import ensure, match_error
 from app.domain.preview import RenderSpec
 from app.logs import get_logger
 from app.rendering.common import parsed, text_of
@@ -53,6 +53,20 @@ class SimulationResult(BaseModel):
     simulation: dict[str, list[PlotData]]
 
 
+def figure_of(data: list[PlotData]) -> dict[str, Any]:
+    """Plotly's figure as JSON-ready data, points included.
+
+    plotly checks and completes it without the points: it would copy each one, twice.
+    """
+    figure = go.Figure(
+        data=[{"x": [], "y": [], "type": d.type, "name": d.name} for d in data],
+        layout={"showlegend": False, "margin": dict.fromkeys("trlb", MARGIN)},
+    ).to_dict()
+    for trace, d in zip(figure["data"], data, strict=True):
+        trace.update(x=d.x, y=d.y)
+    return figure
+
+
 def start_chromium() -> None:
     """Start Chromium and draw once: 0.3 s that the first simulation of a process waited for.
 
@@ -61,7 +75,11 @@ def start_chromium() -> None:
     try:
         CHROMIUM.transform(figure_of([PlotData(x=[0, 1], y=[0, 1], name="")]), format="png")
     except (OSError, ValueError) as error:
-        log.warning("chromium did not start", exc_info=error)
+        match_error(error, {OSError: _not_started, ValueError: _not_started})
+
+
+def _not_started(error: Exception) -> None:
+    log.warning("chromium did not start", exc_info=error)
 
 
 def render(content: bytes, spec: RenderSpec) -> bytes:
@@ -79,17 +97,3 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     return CHROMIUM.transform(
         figure_of(data), format=spec.image_format.value, width=spec.width, height=spec.height
     )
-
-
-def figure_of(data: list[PlotData]) -> dict[str, Any]:
-    """Plotly's figure as JSON-ready data, points included.
-
-    plotly checks and completes it without the points: it would copy each one, twice.
-    """
-    figure = go.Figure(
-        data=[{"x": [], "y": [], "type": d.type, "name": d.name} for d in data],
-        layout={"showlegend": False, "margin": dict.fromkeys("trlb", MARGIN)},
-    ).to_dict()
-    for trace, d in zip(figure["data"], data, strict=True):
-        trace.update(x=d.x, y=d.y)
-    return figure

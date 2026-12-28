@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import h5py
 import httpx2
 import numpy as np
 from fastapi import FastAPI
@@ -32,6 +33,15 @@ def same_pixels(a: bytes, b: bytes) -> bool:
 
     first, second = pixels(a), pixels(b)
     return first.shape == second.shape and bool((first == second).all())
+
+
+def nwb_file(name: str, data: np.ndarray, *, rate: float = 20_000.0, **attributes: object) -> bytes:
+    """An NWB file with one group ``name``: its data, their attributes, and the sampling rate."""
+    buffer = io.BytesIO()
+    with h5py.File(buffer, "w") as h5:
+        h5.create_dataset(f"{name}/data", data=data).attrs.update(attributes)
+        h5.create_dataset(f"{name}/starting_time", data=0.0).attrs["rate"] = rate
+    return buffer.getvalue()
 
 
 class FakeEntityCore:

@@ -6,6 +6,7 @@ stay in MorphIO's arrays.
 """
 
 from types import SimpleNamespace
+from typing import Any
 
 import morphio
 import numpy as np
@@ -16,10 +17,13 @@ from neurom import NeuriteType
 from neurom.core.soma import SomaCylinders, make_soma
 from neurom.view.matplotlib_impl import TREE_COLOR
 from neurom.view.matplotlib_utils import project_cylinder_onto_2d
+from numpy.typing import NDArray
 
 from app.domain.preview import RenderSpec
 from app.rendering.canvas import Canvas
 from app.rendering.common import parsed, text_of
+
+type Points = NDArray[np.float64]  # (n, 2): x, y
 
 WHITE_SPACE = 0.05
 ALPHA = 0.8
@@ -45,6 +49,43 @@ def soma_patches(morphology: morphio.Morphology) -> list[Patch]:
     return patches
 
 
+def segments_of(
+    morphology: morphio.Morphology,
+) -> tuple[Points, Points, NDArray[Any], NDArray[Any]]:
+    r"""The start, end, width and colour of each segment, in drawing order.
+
+    Every point starts a segment, except the last of its section.
+
+    Examples:
+        >>> swc = "1 1 0 0 0 5 -1\n2 3 5 0 0 1 1\n3 3 9 0 0 2 2\n"
+        >>> starts, ends, widths, _ = segments_of(morphio.Morphology(swc, "swc"))
+        >>> starts.tolist(), ends.tolist(), widths.tolist()
+        ([[5.0, 0.0]], [[9.0, 0.0]], [3.0])
+    """
+    points = morphology.points[:, XY].astype(np.float64)
+    radii = morphology.diameters / 2
+    sizes = np.diff(morphology.section_offsets)
+    first = np.delete(np.arange(len(points)), np.cumsum(sizes) - 1)
+    widths = 2 * ((radii[first] + radii[first + 1]) / 2)  # float32, rounded as neurom does
+    colors = COLORS[np.repeat(morphology.section_types, sizes - 1)]
+    return points[first], points[first + 1], widths, colors
+
+
+def limits_of(soma: list[Patch], starts: Points, ends: Points) -> Bbox:
+    """The data to show: all that is drawn, and ``WHITE_SPACE`` around it."""
+    boxes = [patch.get_extents() for patch in soma]
+    corners = np.concatenate([starts, ends])  # not all points: a section of one draws nothing
+    if len(corners):
+        boxes.append(Bbox([corners.min(axis=0), corners.max(axis=0)]))
+    x, y, width, height = Bbox.union(boxes).bounds
+    return Bbox(
+        [
+            [x - WHITE_SPACE, y - WHITE_SPACE],
+            [x + width + WHITE_SPACE, y + height + WHITE_SPACE],
+        ]
+    )
+
+
 def render(content: bytes, spec: RenderSpec) -> bytes:
     """Draw the morphology in ``content`` (an SWC file).
 
@@ -53,32 +94,10 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     """
     # From memory: neurom's own loader writes a temporary file and never deletes it.
     morphology = parsed(lambda: morphio.Morphology(text_of(content), "swc"), "SWC")
-    points = morphology.points[:, XY].astype(np.float64)
-    radii = morphology.diameters / 2
-    # Every point starts a segment, except the last of its section.
-    sizes = np.diff(morphology.section_offsets)
-    first = np.delete(np.arange(len(points)), np.cumsum(sizes) - 1)
-    starts, ends = points[first], points[first + 1]
-    patches = soma_patches(morphology)
-
-    boxes = [patch.get_extents() for patch in patches]
-    if len(first):  # not all points: a section of one point draws nothing
-        drawn = np.concatenate([starts, ends])
-        boxes.append(Bbox([drawn.min(axis=0), drawn.max(axis=0)]))
-    x, y, width, height = Bbox.union(boxes).bounds
-    limits = Bbox(
-        [
-            [x - WHITE_SPACE, y - WHITE_SPACE],
-            [x + width + WHITE_SPACE, y + height + WHITE_SPACE],
-        ]
-    )
-    canvas = Canvas(spec, limits, equal=True)
-    for patch in patches:
+    soma = soma_patches(morphology)
+    starts, ends, widths, colors = segments_of(morphology)
+    canvas = Canvas(spec, limits_of(soma, starts, ends), equal=True)
+    for patch in soma:
         canvas.draw(patch)
-    canvas.segments(
-        starts,
-        ends,
-        2 * ((radii[first] + radii[first + 1]) / 2),  # float32, rounded as neurom does
-        COLORS[np.repeat(morphology.section_types, sizes - 1)],
-    )
+    canvas.segments(starts, ends, widths, colors)
     return canvas.encoded()

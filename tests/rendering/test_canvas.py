@@ -6,9 +6,7 @@ The references below are the old renderers, with matplotlib's ``Figure`` and ``A
 import io
 import timeit
 from collections.abc import Callable
-from typing import cast
 
-import h5py
 import neurom
 import numpy as np
 import pytest
@@ -22,7 +20,7 @@ from app.rendering import ephys, ion_channel, morphology
 from app.rendering.canvas import autoscaled
 from app.rendering.ephys import _labels, _ticks
 
-from tests.support import DATA, same_pixels
+from tests.support import DATA, nwb_file, same_pixels
 
 DPIS = (None, 100, 72, 33, 157, 300)  # 72: half the ticks and frames fall on half a pixel
 
@@ -70,15 +68,17 @@ def old_ion_channel(content: bytes, spec: RenderSpec) -> bytes:
 def old_ephys(content: bytes, spec: RenderSpec) -> bytes:
     def draw(ax: Axes) -> None:
         trace = ephys.read_trace(content)
-        data = trace.data * 1e3
+        factor, name = {"volts": (1e3, "mV"), "amperes": (1e12, "pA")}.get(trace.unit, (1.0, ""))
+        data = trace.data * factor
         times = 1000 * np.linspace(0, len(data) / trace.rate, len(data))
         ax.tick_params(labelsize=16)
         ax.plot(times, data, color="black")
         ax.set_xlabel("ms", fontsize=16)
-        ax.set_ylabel("mV", fontsize=16)
+        ax.set_ylabel(name, fontsize=16)
         ax.xaxis.set_ticks(_ticks(times.min(), times.max(), "x"))
         ax.set_xticklabels(_labels(ax.get_xticks()))
-        ax.yaxis.set_ticks(_ticks(data.min(), data.max(), "y"))
+        flat = ephys.FLAT if name else 0.0
+        ax.yaxis.set_ticks(_ticks(np.nanmin(data), np.nanmax(data), "y", flat))
         ax.set_yticklabels(_labels(ax.get_yticks()))
 
     return drawn(draw, spec, (6, 4))
@@ -106,15 +106,6 @@ def swc_file(rng: np.random.Generator) -> bytes:
             tips += [tip, tip]
     lines = (" ".join(map(str, (i, *row))) for i, row in enumerate(rows, start=1))
     return "\n".join(lines).encode()
-
-
-def nwb_file(name: str, data: np.ndarray, **attributes: object) -> bytes:
-    buffer = io.BytesIO()
-    with h5py.File(buffer, "w") as h5:
-        group = cast("h5py.Group", h5.create_group(name))
-        group.create_dataset("data", data=data).attrs.update(attributes)
-        group.create_dataset("starting_time", data=0.0).attrs["rate"] = 20_000.0
-    return buffer.getvalue()
 
 
 def ion_channel_file(rng: np.random.Generator) -> bytes:
@@ -164,6 +155,28 @@ def test_same_pixels_as_matplotlib(
 ) -> None:
     content, spec = file(np.random.default_rng(seed)), RenderSpec(dpi=DPIS[seed % len(DPIS)])
     assert same_pixels(render(content, spec), reference(content, spec))
+
+
+WAVE = np.sin(np.linspace(0, 20, 2000))
+
+
+@pytest.mark.filterwarnings("ignore:Tight layout not applied")  # the reference, on wide labels
+@pytest.mark.parametrize(
+    ("values", "unit"),
+    [
+        (WAVE * 1e-10, "amperes"),
+        (WAVE * 1e-10, "unknown"),  # no axis name
+        (np.where(abs(WAVE) < 0.5, np.nan, WAVE), "volts"),
+        (np.full(50, 0.0003), "volts"),  # 0.3 mV: the ticks, 0 and 1, are outside its limits
+        (np.array([-0.070002, -0.07]), "volts"),  # the line lies on the frame
+        (WAVE * 1e60, "volts"),  # the labels are wider than the image
+    ],
+    ids=["current", "unknown-unit", "gaps", "flat", "on-the-frame", "wide-labels"],
+)
+def test_same_pixels_on_an_odd_recording(values: np.ndarray, unit: str) -> None:
+    content = nwb_file("acquisition/ic", values, unit=unit, conversion=1.0)
+    spec = RenderSpec(dpi=100)
+    assert same_pixels(ephys.render(content, spec), old_ephys(content, spec))
 
 
 @pytest.mark.parametrize(

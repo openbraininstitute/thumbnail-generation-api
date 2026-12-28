@@ -6,8 +6,9 @@ import timeit
 import plotly.graph_objects as go
 import plotly.io as pio
 import pytest
+from structlog.testing import capture_logs
 
-from app.rendering.simulation import CHROMIUM, PlotData, figure_of
+from app.rendering.simulation import CHROMIUM, PlotData, figure_of, start_chromium
 
 NAN, INF = float("nan"), float("inf")
 
@@ -34,6 +35,19 @@ def plotly_sends(traces: list[PlotData]) -> str:
 )
 def test_same_figure_as_plotly_sends(traces: list[PlotData]) -> None:
     assert json.loads(sent(traces)) == json.loads(plotly_sends(traces))
+
+
+@pytest.mark.parametrize("error", [OSError("no such file"), ValueError("it stopped")])
+def test_a_chromium_that_cannot_start_does_not_stop_the_app(
+    monkeypatch: pytest.MonkeyPatch, error: Exception
+) -> None:
+    def fail(*_: object, **__: object) -> bytes:
+        raise error
+
+    monkeypatch.setattr(CHROMIUM, "transform", fail)
+    with capture_logs() as logs:
+        start_chromium()
+    assert [log["event"] for log in logs] == ["chromium did not start"]
 
 
 def test_faster_than_plotly() -> None:

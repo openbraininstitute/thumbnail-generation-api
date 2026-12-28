@@ -166,7 +166,7 @@ def render(content: Source, spec: RenderSpec) -> bytes:
         DomainError: ``ASSET_UNREADABLE`` when the file is not a readable recording.
     """
     trace = parsed(lambda: read_trace(content), "NWB")
-    data, y_unit = trace.data, None
+    data, y_unit = trace.data, ""
     if trace.unit == "volts":
         data *= 1e3
         y_unit = "mV"
@@ -194,7 +194,7 @@ def render(content: Source, spec: RenderSpec) -> bytes:
         autoscaled(timestamps, data[:, np.newaxis]),
         FIGSIZE,
         Axis(x_ticks, _labels(x_ticks), "ms"),
-        Axis(y_ticks, _labels(y_ticks), y_unit or ""),
+        Axis(y_ticks, _labels(y_ticks), y_unit),
         FONTSIZE,
     )
     canvas.draw(Line2D(timestamps, data, color="black"))

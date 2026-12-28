@@ -2,7 +2,6 @@
 
 import io
 
-import h5py
 import numpy as np
 import pytest
 from PIL import Image as PILImage
@@ -12,20 +11,9 @@ from app.domain.preview import EntityRoute, RenderSpec
 from app.rendering import ephys
 from app.rendering.registry import RENDERERS
 
-from tests.support import same_pixels
+from tests.support import nwb_file, same_pixels
 
 RATE = 10_000.0  # Hz
-
-
-def nwb(volts: np.ndarray, unit: str = "volts") -> bytes:
-    """A generic-layout NWB file (acquisition / response) holding one sweep."""
-    buffer = io.BytesIO()
-    with h5py.File(buffer, "w") as h5:
-        response = h5.create_group("acquisition/ic_1")
-        data = response.create_dataset("data", data=volts)
-        data.attrs["unit"], data.attrs["conversion"] = unit, 1.0
-        response.create_dataset("starting_time", data=0.0).attrs["rate"] = RATE
-    return buffer.getvalue()
 
 
 def sweep() -> np.ndarray:
@@ -34,7 +22,8 @@ def sweep() -> np.ndarray:
 
 
 def render(volts: np.ndarray, unit: str = "volts") -> bytes:
-    return RENDERERS[EntityRoute.ElectricalCellRecording](nwb(volts, unit), RenderSpec(dpi=50))
+    content = nwb_file("acquisition/ic_1", volts, rate=RATE, unit=unit, conversion=1.0)
+    return RENDERERS[EntityRoute.ElectricalCellRecording](content, RenderSpec(dpi=50))
 
 
 def gray(image: bytes) -> np.ndarray:

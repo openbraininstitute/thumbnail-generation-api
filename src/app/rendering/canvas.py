@@ -218,16 +218,13 @@ class LabelledCanvas(Canvas):
 
     def _around(self) -> list[Bbox]:
         """The pixels taken by the labels, the names and the frame."""
-        *labels, x_name, y_name = (text.get_window_extent(self._renderer) for text in self._texts())
-        # A long name takes no room along its own axis.
-        x, y = (x_name.x0 + x_name.x1) / 2 - 0.5, (y_name.y0 + y_name.y1) / 2 - 0.5
-        x_name = Bbox.from_extents(x, x_name.y0, x + 1, x_name.y1)
-        y_name = Bbox.from_extents(y_name.x0, y, y_name.x1, y + 1)
-        inked = [box for box in (*labels, x_name, y_name) if box.width > 0 and box.height > 0]
+        boxes = (text.get_window_extent(self._renderer) for text in self._texts())
+        # Not an empty name (a recording in an unknown unit): it would still take the gap before it.
+        inked = [box for box in boxes if box.width > 0 and box.height > 0]
         return [Bbox(self._to_pixels.transform(self._limits.get_points())), *inked]
 
     def encoded(self) -> bytes:
-        """The image bytes; the frame goes over the lines."""
+        """The image bytes. The frame goes last: a nearly flat trace lies on it."""
         (x0, y0), (x1, y1) = self._limits.get_points()
         for side, transform in (
             ([(0, y0), (0, y1)], self._along_y),

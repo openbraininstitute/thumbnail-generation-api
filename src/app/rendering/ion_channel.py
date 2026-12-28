@@ -84,7 +84,8 @@ def exact_mean(values: NDArray[np.float32]) -> np.float32:
 def remove_suspicious_indexes(array: NDArray[Any], indexes: list[int]) -> NDArray[Any]:
     """Replace each point at ``indexes`` by the mean of its neighbours, in place, in order."""
     # memoryview: Python floats in and out, half the time of numpy's scalars. The same float32: a
-    # float64 sum of two float32, halved then rounded, is the float32 result.
+    # float64 sum of two float32, halved then rounded, is the float32 result (but over 1.7e38,
+    # where a float32 sum is infinite).
     cells, last = cast("memoryview[float]", memoryview(array)), len(array) - 1
     for index in indexes:
         cells[index] = (cells[max(index - 1, 0)] + cells[min(index + 1, last)]) / 2

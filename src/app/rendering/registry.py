@@ -4,6 +4,7 @@ A new entity type is one module and one line in :data:`RENDERERS`. Model traces 
 """
 
 from collections.abc import Callable, Mapping
+from threading import Thread
 
 import numpy as np
 
@@ -31,9 +32,13 @@ RANGED: Mapping[EntityRoute, RangedRender] = {
 
 
 def warm_up() -> None:
-    """Draw one tiny labelled image, so the first caller does not pay for the font cache."""
+    """Pay at start-up what the first callers would wait for: the font cache, and Chromium.
+
+    Chromium starts in the background: only the simulations need it.
+    """
     ends = np.array([0.0, 1.0])
     axis = Axis(ends, ["0", "1"], "ms")
     LabelledCanvas(
         RenderSpec(), autoscaled(ends, ends[:, np.newaxis]), (2, 2), axis, axis, ephys.FONTSIZE
     ).encoded()
+    Thread(target=simulation.start_chromium, name="start-chromium", daemon=True).start()

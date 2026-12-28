@@ -60,6 +60,7 @@ class ProjectContext(BaseModel):
     project_id: UUID | None = None
 
 
+# async, though they await nothing: FastAPI runs a plain dependency on a worker thread.
 async def caller_of(
     credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(bearer)],
     context: Annotated[ProjectContext, Header()],
