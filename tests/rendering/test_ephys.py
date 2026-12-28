@@ -53,6 +53,13 @@ def test_a_thinned_sweep_draws_what_the_full_sweep_draws(monkeypatch: pytest.Mon
     assert (np.abs(gray(thinned) - gray(full)) > 64).mean() < 0.005
 
 
+def test_an_infinite_sample_is_a_gap() -> None:
+    infinite, missing = sweep(), sweep()
+    infinite[[0, 3_000, -1]] = np.inf, -np.inf, np.inf
+    missing[[0, 3_000, -1]] = np.nan
+    assert same_pixels(render(infinite), render(missing))
+
+
 def test_nan_at_the_start_and_in_the_middle_keeps_the_y_axis() -> None:
     gaps = sweep()
     gaps[:40] = gaps[3_000:3_200] = np.nan

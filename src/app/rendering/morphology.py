@@ -75,6 +75,7 @@ def limits_of(soma: list[Patch], starts: Points, ends: Points) -> Bbox:
     """The data to show: all that is drawn, and ``WHITE_SPACE`` around it."""
     boxes = [patch.get_extents() for patch in soma]
     corners = np.concatenate([starts, ends])  # not all points: a section of one draws nothing
+    corners = corners[np.isfinite(corners).all(axis=1)]  # nor does a point at infinity
     if len(corners):
         boxes.append(Bbox([corners.min(axis=0), corners.max(axis=0)]))
     x, y, width, height = Bbox.union(boxes).bounds

@@ -2,12 +2,15 @@
 
 import json
 import timeit
+from threading import Event
 
 import plotly.graph_objects as go
 import plotly.io as pio
 import pytest
 from structlog.testing import capture_logs
 
+from app.rendering import simulation
+from app.rendering.registry import warm_up
 from app.rendering.simulation import CHROMIUM, PlotData, figure_of, start_chromium
 
 NAN, INF = float("nan"), float("inf")
@@ -35,6 +38,13 @@ def plotly_sends(traces: list[PlotData]) -> str:
 )
 def test_same_figure_as_plotly_sends(traces: list[PlotData]) -> None:
     assert json.loads(sent(traces)) == json.loads(plotly_sends(traces))
+
+
+def test_the_warm_up_starts_chromium(monkeypatch: pytest.MonkeyPatch) -> None:
+    started = Event()
+    monkeypatch.setattr(simulation, "start_chromium", started.set)
+    warm_up()
+    assert started.wait(timeout=5)
 
 
 @pytest.mark.parametrize("error", [OSError("no such file"), ValueError("it stopped")])

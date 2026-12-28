@@ -2,6 +2,7 @@
 
 import json
 
+import numpy as np
 import pytest
 
 from app.domain.errors import DomainError, ErrorCode
@@ -9,7 +10,7 @@ from app.domain.preview import EntityRoute, RenderSpec
 from app.rendering import nwb
 from app.rendering.registry import RENDERERS
 
-from tests.support import DATA
+from tests.support import DATA, nwb_file
 
 
 @pytest.mark.parametrize(
@@ -32,6 +33,14 @@ def test_ion_channel_file_given_to_ephys_is_unreadable() -> None:
         RENDERERS[EntityRoute.ElectricalCellRecording](
             (DATA / "ion_channel_recording.nwb").read_bytes(), RenderSpec()
         )
+    assert caught.value.code is ErrorCode.AssetUnreadable
+
+
+@pytest.mark.parametrize("shape", [(5,), (5, 2, 2)])
+def test_activation_data_of_another_shape_is_unreadable(shape: tuple[int, ...]) -> None:
+    name = "acquisition/timeseries/Activation/repetitions/repetition1"
+    with pytest.raises(DomainError) as caught:
+        RENDERERS[EntityRoute.IonChannelRecording](nwb_file(name, np.zeros(shape)), RenderSpec())
     assert caught.value.code is ErrorCode.AssetUnreadable
 
 

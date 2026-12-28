@@ -179,6 +179,12 @@ def test_same_pixels_on_an_odd_recording(values: np.ndarray, unit: str) -> None:
     assert same_pixels(ephys.render(content, spec), old_ephys(content, spec))
 
 
+def test_a_point_at_infinity_does_not_hide_the_neuron() -> None:
+    rows = "1 1 0 0 0 5 -1", "2 3 9 9 0 1 1", "3 3 20 9 0 1 2", "4 3 1e39 5 0 1 3"
+    content, spec = "\n".join(rows).encode(), RenderSpec(dpi=100)
+    assert same_pixels(morphology.render(content, spec), old_morphology(content, spec))
+
+
 @pytest.mark.parametrize(
     ("file", "render", "reference", "times"),
     [

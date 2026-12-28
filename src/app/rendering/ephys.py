@@ -175,6 +175,7 @@ def render(content: Source, spec: RenderSpec) -> bytes:
         y_unit = "pA"
     finite = np.isfinite(data)  # a 1-byte mask, not 8-byte indices: it lives through the plot
     ensure(finite.any(), lambda: unreadable("The trace has no samples"))
+    data[~finite] = np.nan  # an infinite sample is a gap too: no axis can reach it
     # Some datasets (VU) pad short sweeps with NaN: end the time axis at the trace's last sample.
     data = data[: finite.size - int(finite[::-1].argmax())]
     npoints = data.shape[0]

@@ -15,11 +15,11 @@ from matplotlib.lines import Line2D
 from numpy.typing import NDArray
 from palettable.cartocolors.sequential import TealGrn_7  # ty: ignore[import-not-found]
 
-from app.domain.guards import match_error
+from app.domain.guards import ensure, match_error
 from app.domain.preview import RenderSpec
 from app.logs import get_logger
 from app.rendering.canvas import Canvas, autoscaled
-from app.rendering.common import parsed
+from app.rendering.common import parsed, unreadable
 from app.rendering.nwb import read_array
 
 log = get_logger("render.ion_channel")
@@ -35,7 +35,9 @@ def read_activation(content: bytes) -> NDArray[Any]:
         repetition = cast(
             "h5py.Group", h5["acquisition/timeseries/Activation/repetitions/repetition1"]
         )
-        return read_array(repetition, "data", np.float32)
+        data = read_array(repetition, "data", np.float32)
+    ensure(data.ndim == 2, lambda: unreadable("The activation data is not samples x traces"))
+    return data
 
 
 def compute_derivatives(array: NDArray[np.float32]) -> NDArray[np.float32]:
