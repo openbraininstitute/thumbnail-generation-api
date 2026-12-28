@@ -23,6 +23,7 @@ dependencies = [
     "plotly==5.23.0",       # plotly 6 needs kaleido 1 and a new golden set
     "pydantic>=2.14.3",
     "pydantic-settings>=2.16.2",
+    "scipy>=1.18.1",        # neurom's, its QhullError used directly
     "sentry-sdk>=2.74.0",
     "structlog>=26.1.0",
 ]

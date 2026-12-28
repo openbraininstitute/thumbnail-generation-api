@@ -41,6 +41,15 @@ def test_a_trace_without_samples_is_unreadable() -> None:
     assert caught.value.code is ErrorCode.AssetUnreadable
 
 
+def test_one_sample_needs_no_sampling_rate() -> None:
+    known, missing = (
+        nwb_file("acquisition/ic_1", sweep()[:1], rate=rate, unit="volts", conversion=1.0)
+        for rate in (RATE, np.nan)
+    )
+    draw = RENDERERS[EntityRoute.ElectricalCellRecording]
+    assert same_pixels(draw(missing, RenderSpec(dpi=50)), draw(known, RenderSpec(dpi=50)))
+
+
 def test_a_thinned_sweep_draws_what_the_full_sweep_draws(monkeypatch: pytest.MonkeyPatch) -> None:
     rng = np.random.default_rng(1)
     volts = sweep()[np.arange(400_000) % 6_500] + 0.002 * rng.standard_normal(400_000)

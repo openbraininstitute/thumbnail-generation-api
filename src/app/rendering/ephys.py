@@ -32,6 +32,9 @@ MAX_POINTS = 100_000
 # A y range under this many mV or pA is drawn flat: 3-decimal labels are up to 0.0005 off, within
 # 2% of the span (see _labels) only from here.
 FLAT = 0.025
+# Seconds. A longer trace (a sampling rate of 1e-300) has no ticks: np.arange fails on a step over
+# 64 bits, and the step is a fifth of the axis, in ms.
+LONGEST = 2**64 / 200
 
 
 class Trace(Value):
@@ -135,6 +138,26 @@ def _thin(data: NDArray[Any], points: int) -> tuple[NDArray[Any], NDArray[Any]]:
     return index, values.ravel()
 
 
+def _duration(npoints: int, rate: float) -> float:
+    """When the last of ``npoints`` samples is drawn, in seconds. One sample needs no rate.
+
+    Raises:
+        DomainError: ``ASSET_UNREADABLE`` when ``rate`` gives no time axis (0, NaN, nearly 0).
+
+    Examples:
+        >>> _duration(500, 1000.0), _duration(1, 0.0)
+        (0.5, 0.0)
+    """
+    if npoints == 1:
+        return 0.0
+    duration = npoints / rate if rate else np.inf
+    ensure(
+        abs(duration) < LONGEST,  # False for NaN too
+        lambda: unreadable("The recording has no usable sampling rate"),
+    )
+    return duration
+
+
 def _labels(ticks: NDArray[Any]) -> list[str]:
     """Tick labels with the fewest decimals (up to 3) that keep them apart and on their ticks.
 
@@ -181,9 +204,9 @@ def render(content: Source, spec: RenderSpec) -> bytes:
     npoints = data.shape[0]
     index, data = _thin(data, MAX_POINTS)
     # np.linspace(0, duration, npoints)[index] bit for bit (as its pixels), without its 8 B a sample
-    duration = npoints / trace.rate
+    duration = _duration(npoints, trace.rate)
     seconds = index * (duration / max(npoints - 1, 1))
-    seconds[-1] = duration if npoints > 1 else 0.0  # linspace ends exactly on its stop
+    seconds[-1] = duration  # linspace ends exactly on its stop
     timestamps = 1000 * seconds
 
     # Any other unit is drawn as it is (a current in "A" spans 1e-10): FLAT would hide its shape.
