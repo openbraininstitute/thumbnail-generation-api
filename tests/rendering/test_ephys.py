@@ -50,6 +50,14 @@ def test_one_sample_needs_no_sampling_rate() -> None:
     assert same_pixels(draw(missing, RenderSpec(dpi=50)), draw(known, RenderSpec(dpi=50)))
 
 
+@pytest.mark.filterwarnings("ignore:Tight layout not applied")  # the last one's labels are wide
+@pytest.mark.parametrize("rate", [-1000.0, np.inf, 5.5e-16])  # the last: its axis is 9e19 ms long
+def test_an_odd_sampling_rate_is_still_drawn(rate: float) -> None:
+    content = nwb_file("acquisition/ic", sweep()[:50], rate=rate, unit="volts", conversion=1.0)
+    image = RENDERERS[EntityRoute.ElectricalCellRecording](content, RenderSpec(dpi=50))
+    assert (gray(image) < 128).any()
+
+
 def test_a_thinned_sweep_draws_what_the_full_sweep_draws(monkeypatch: pytest.MonkeyPatch) -> None:
     rng = np.random.default_rng(1)
     volts = sweep()[np.arange(400_000) % 6_500] + 0.002 * rng.standard_normal(400_000)

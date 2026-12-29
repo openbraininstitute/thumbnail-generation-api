@@ -55,6 +55,7 @@ def test_activation_data_of_another_shape_is_unreadable(shape: tuple[int, ...]) 
         "1 1 0 0 0 5 -1\n2 1 0 0 1e39 5 1",
         "1 1 0 0 0 5 -1\n2 1 4 0 0 1e39 1",
         "1 1 0 1e20 0 5 -1",
+        "1 1 1e20 0 0 5 -1",
     ],
     ids=[
         "empty",
@@ -64,7 +65,8 @@ def test_activation_data_of_another_shape_is_unreadable(shape: tuple[int, ...]) 
         "infinite-soma",
         "cylinder-to-infinity",
         "infinite-cylinder",
-        "too-far-for-its-size",
+        "too-far-in-y",
+        "too-far-in-x",
     ],
 )
 def test_a_morphology_with_nothing_to_draw_is_unreadable(swc: str) -> None:
