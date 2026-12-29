@@ -5,21 +5,17 @@ same pixels as the old loops (tests/rendering/test_ion_channel.py compares them)
 """
 
 import io
-import statistics
-from fractions import Fraction
 from typing import Any, cast
 
 import h5py
 import numpy as np
-from matplotlib.lines import Line2D
 from numpy.typing import NDArray
 from palettable.cartocolors.sequential import TealGrn_7  # ty: ignore[import-not-found]
 
 from app.domain.guards import ensure, match_error
 from app.domain.preview import RenderSpec
 from app.logs import get_logger
-from app.rendering.canvas import Canvas, autoscaled
-from app.rendering.common import parsed, unreadable
+from app.rendering.common import encode, new_figure, parsed, unreadable
 from app.rendering.nwb import read_array
 
 log = get_logger("render.ion_channel")
@@ -52,45 +48,13 @@ def compute_derivatives(array: NDArray[np.float32]) -> NDArray[np.float32]:
     return np.maximum(np.concatenate((zero, step)), np.concatenate((step, zero)))
 
 
-def exact_mean(values: NDArray[np.float32]) -> np.float32:
-    """``statistics.mean(list(values))`` for float32 values >= 0, exact, without their Fractions.
-
-    A float64 sum is off by far less than 1e-12 of itself, as no value is negative: when both ends
-    of that range round to one float32, it is the mean. Else (rare) the exact sum: each value is
-    k * 2**e (integer k < 2**24); the k are summed per exponent in float64 (exact under 2**29
-    values), then joined as one exact integer.
-
-    Examples:
-        >>> import statistics
-        >>> values = np.array([0.1, 3e-8, 2.5, 7e5], dtype=np.float32)
-        >>> bool(exact_mean(values) == statistics.mean(list(values)))
-        True
-    """
-    if not np.isfinite(values).all() or values.size >= 2**29:
-        # Rare case: the plain statistics path.
-        return np.float32(statistics.mean(list(values)))  # ty: ignore[invalid-argument-type]
-    mean = values.sum(dtype=np.float64) / values.size
-    low, high = np.float32(mean * (1 - 1e-12)), np.float32(mean * (1 + 1e-12))
-    if low == high:
-        return low
-    mantissa, exponent = np.frexp(values)
-    k = np.ldexp(mantissa, 24)  # whole numbers, |k| < 2**24 (float32 has a 24-bit significand)
-    exponent = exponent.astype(np.int64) - 24
-    lowest = int(exponent.min())
-    sums = np.bincount(exponent - lowest, weights=k.astype(np.float64))
-    total = sum(int(part) << shift for shift, part in enumerate(sums) if part)
-    exact = Fraction(total) * Fraction(2) ** lowest
-    return np.float32(exact / len(values))  # as statistics._convert(value, float32)
-
-
 def remove_suspicious_indexes(array: NDArray[Any], indexes: list[int]) -> NDArray[Any]:
     """Replace each point at ``indexes`` by the mean of its neighbours, in place, in order."""
-    # memoryview: Python floats in and out, half the time of numpy's scalars. The same float32: a
-    # float64 sum of two float32, halved then rounded, is the float32 result (but over 1.7e38,
-    # where a float32 sum is infinite).
-    cells, last = cast("memoryview[float]", memoryview(array)), len(array) - 1
+    count = len(array)
     for index in indexes:
-        cells[index] = (cells[max(index - 1, 0)] + cells[min(index + 1, last)]) / 2
+        before = max(0, index - 1)
+        after = min(count - 1, index + 1)
+        array[index] = (array[before] + array[after]) / 2
     return array
 
 
@@ -100,7 +64,8 @@ def remove_artifacts(data: NDArray[Any], index: int) -> NDArray[Any]:
     try:
         for _ in range(PASSES):
             derivatives = compute_derivatives(array)
-            threshold = exact_mean(derivatives) * SUSPICION
+            # float64: a float32 sum would round.
+            threshold = np.float32(derivatives.mean(dtype=np.float64)) * SUSPICION
             suspicious = np.flatnonzero(derivatives > threshold).tolist()
             if not suspicious:
                 return array
@@ -126,17 +91,10 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     colormap = TealGrn_7.mpl_colormap
     npoints, nb_traces = data.shape[0], data.shape[1]
     x = np.arange(npoints)
-    lines = [
+    fig, ax = new_figure(spec.dpi, FIGSIZE)
+    for trace in range(nb_traces):
         # max(…, 1): a single trace gets colour 0 instead of dividing by zero.
-        Line2D(
-            x,
-            remove_artifacts(data, trace),
-            color=colormap(trace / max(nb_traces - 1, 1)),
-            linewidth=0.5,
-        )
-        for trace in range(nb_traces)
-    ]
-    canvas = Canvas(spec, autoscaled(x, data), FIGSIZE)
-    for line in lines:
-        canvas.draw(line)
-    return canvas.encoded()
+        color = colormap(trace / max(nb_traces - 1, 1))
+        ax.plot(x, remove_artifacts(data, trace), color=color, linewidth=0.5)
+    ax.set_axis_off()
+    return encode(fig, spec.image_format)

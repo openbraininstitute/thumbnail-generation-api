@@ -4,15 +4,13 @@ from typing import Any, cast
 
 import h5py
 import numpy as np
-from matplotlib.lines import Line2D
 from numpy.typing import NDArray
 from pydantic import ConfigDict
 
 from app.domain.guards import ensure, match_error
 from app.domain.preview import RenderSpec
 from app.domain.types import Value
-from app.rendering.canvas import Axis, LabelledCanvas, autoscaled
-from app.rendering.common import parsed, unreadable
+from app.rendering.common import encode, new_figure, parsed, unreadable
 from app.rendering.nwb import (
     Source,
     attribute,
@@ -189,7 +187,7 @@ def render(content: Source, spec: RenderSpec) -> bytes:
         DomainError: ``ASSET_UNREADABLE`` when the file is not a readable recording.
     """
     trace = parsed(lambda: read_trace(content), "NWB")
-    data, y_unit = trace.data, ""
+    data, y_unit = trace.data, None
     if trace.unit == "volts":
         data *= 1e3
         y_unit = "mV"
@@ -209,17 +207,15 @@ def render(content: Source, spec: RenderSpec) -> bytes:
     seconds[-1] = duration  # linspace ends exactly on its stop
     timestamps = 1000 * seconds
 
+    fig, ax = new_figure(spec.dpi, FIGSIZE)
+    ax.tick_params(labelsize=FONTSIZE)
+    ax.plot(timestamps, data, color="black")
+    ax.set_xlabel("ms", fontsize=FONTSIZE)
+    ax.set_ylabel(cast("str", y_unit), fontsize=FONTSIZE)
+    ax.xaxis.set_ticks(_ticks(timestamps.min(), timestamps.max(), "x"))
+    ax.set_xticklabels(_labels(ax.get_xticks()))
     # Any other unit is drawn as it is (a current in "A" spans 1e-10): FLAT would hide its shape.
     flat = FLAT if y_unit else 0.0
-    x_ticks = _ticks(timestamps.min(), timestamps.max(), "x")
-    y_ticks = _ticks(np.nanmin(data), np.nanmax(data), "y", flat)
-    canvas = LabelledCanvas(
-        spec,
-        autoscaled(timestamps, data[:, np.newaxis]),
-        FIGSIZE,
-        Axis(x_ticks, _labels(x_ticks), "ms"),
-        Axis(y_ticks, _labels(y_ticks), y_unit),
-        FONTSIZE,
-    )
-    canvas.draw(Line2D(timestamps, data, color="black"))
-    return canvas.encoded()
+    ax.yaxis.set_ticks(_ticks(np.nanmin(data), np.nanmax(data), "y", flat))
+    ax.set_yticklabels(_labels(ax.get_yticks()))
+    return encode(fig, spec.image_format)
