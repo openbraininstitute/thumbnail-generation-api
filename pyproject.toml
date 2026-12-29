@@ -15,8 +15,10 @@ dependencies = [
     "kaleido==0.2.1",       # plotly's image export, pinned with plotly (golden images)
     # Not 3.11: it moves the ephys tick labels; needs a new golden set.
     "matplotlib>=3.10.9,<3.11",
+    "morphio>=3.5.1",        # neurom's SWC reader, used directly
     "neurom>=4.0.6",
     "numpy>=2.5.4",
+    "orjson>=3.13.0",        # plotly writes its JSON with it when installed (faster)
     "palettable>=3.3.3",
     "pillow>=13.0.0",
     "plotly==5.23.0",       # plotly 6 needs kaleido 1 and a new golden set

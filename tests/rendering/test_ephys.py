@@ -2,7 +2,6 @@
 
 import io
 
-import h5py
 import numpy as np
 import pytest
 from PIL import Image as PILImage
@@ -12,20 +11,9 @@ from app.domain.preview import EntityRoute, RenderSpec
 from app.rendering import ephys
 from app.rendering.registry import RENDERERS
 
-from tests.support import same_pixels
+from tests.support import nwb_file, same_pixels
 
 RATE = 10_000.0  # Hz
-
-
-def nwb(volts: np.ndarray, unit: str = "volts") -> bytes:
-    """A generic-layout NWB file (acquisition / response) holding one sweep."""
-    buffer = io.BytesIO()
-    with h5py.File(buffer, "w") as h5:
-        response = h5.create_group("acquisition/ic_1")
-        data = response.create_dataset("data", data=volts)
-        data.attrs["unit"], data.attrs["conversion"] = unit, 1.0
-        response.create_dataset("starting_time", data=0.0).attrs["rate"] = RATE
-    return buffer.getvalue()
 
 
 def sweep() -> np.ndarray:
@@ -34,7 +22,8 @@ def sweep() -> np.ndarray:
 
 
 def render(volts: np.ndarray, unit: str = "volts") -> bytes:
-    return RENDERERS[EntityRoute.ElectricalCellRecording](nwb(volts, unit), RenderSpec(dpi=50))
+    content = nwb_file("acquisition/ic_1", volts, rate=RATE, unit=unit, conversion=1.0)
+    return RENDERERS[EntityRoute.ElectricalCellRecording](content, RenderSpec(dpi=50))
 
 
 def gray(image: bytes) -> np.ndarray:
@@ -52,6 +41,23 @@ def test_a_trace_without_samples_is_unreadable() -> None:
     assert caught.value.code is ErrorCode.AssetUnreadable
 
 
+def test_one_sample_needs_no_sampling_rate() -> None:
+    known, missing = (
+        nwb_file("acquisition/ic_1", sweep()[:1], rate=rate, unit="volts", conversion=1.0)
+        for rate in (RATE, np.nan)
+    )
+    draw = RENDERERS[EntityRoute.ElectricalCellRecording]
+    assert same_pixels(draw(missing, RenderSpec(dpi=50)), draw(known, RenderSpec(dpi=50)))
+
+
+@pytest.mark.filterwarnings("ignore:Tight layout not applied")  # the last one's labels are wide
+@pytest.mark.parametrize("rate", [-1000.0, np.inf, 5.5e-16])  # the last: its axis is 9e19 ms long
+def test_an_odd_sampling_rate_is_still_drawn(rate: float) -> None:
+    content = nwb_file("acquisition/ic", sweep()[:50], rate=rate, unit="volts", conversion=1.0)
+    image = RENDERERS[EntityRoute.ElectricalCellRecording](content, RenderSpec(dpi=50))
+    assert (gray(image) < 128).any()
+
+
 def test_a_thinned_sweep_draws_what_the_full_sweep_draws(monkeypatch: pytest.MonkeyPatch) -> None:
     rng = np.random.default_rng(1)
     volts = sweep()[np.arange(400_000) % 6_500] + 0.002 * rng.standard_normal(400_000)
@@ -62,6 +68,13 @@ def test_a_thinned_sweep_draws_what_the_full_sweep_draws(monkeypatch: pytest.Mon
     assert not same_pixels(thinned, full)  # the thinning ran (it bounds the memory)
     # only anti-aliasing at the band's edges differs (0.12% of pixels here)
     assert (np.abs(gray(thinned) - gray(full)) > 64).mean() < 0.005
+
+
+def test_an_infinite_sample_is_a_gap() -> None:
+    infinite, missing = sweep(), sweep()
+    infinite[[0, 3_000, -1]] = np.inf, -np.inf, np.inf
+    missing[[0, 3_000, -1]] = np.nan
+    assert same_pixels(render(infinite), render(missing))
 
 
 def test_nan_at_the_start_and_in_the_middle_keeps_the_y_axis() -> None:

@@ -30,6 +30,9 @@ MAX_POINTS = 100_000
 # A y range under this many mV or pA is drawn flat: 3-decimal labels are up to 0.0005 off, within
 # 2% of the span (see _labels) only from here.
 FLAT = 0.025
+# Seconds. A longer trace (a sampling rate of 1e-300) has no ticks: np.arange fails on a step over
+# 64 bits, and the step is a fifth of the axis, in ms.
+LONGEST = 2**64 / 200
 
 
 class Trace(Value):
@@ -133,6 +136,26 @@ def _thin(data: NDArray[Any], points: int) -> tuple[NDArray[Any], NDArray[Any]]:
     return index, values.ravel()
 
 
+def _duration(npoints: int, rate: float) -> float:
+    """When the last of ``npoints`` samples is drawn, in seconds. One sample needs no rate.
+
+    Raises:
+        DomainError: ``ASSET_UNREADABLE`` when ``rate`` gives no time axis (0, NaN, nearly 0).
+
+    Examples:
+        >>> _duration(500, 1000.0), _duration(1, 0.0)
+        (0.5, 0.0)
+    """
+    if npoints == 1:
+        return 0.0
+    duration = npoints / rate if rate else np.inf
+    ensure(
+        abs(duration) < LONGEST,  # False for NaN too
+        lambda: unreadable("The recording has no usable sampling rate"),
+    )
+    return duration
+
+
 def _labels(ticks: NDArray[Any]) -> list[str]:
     """Tick labels with the fewest decimals (up to 3) that keep them apart and on their ticks.
 
@@ -173,17 +196,18 @@ def render(content: Source, spec: RenderSpec) -> bytes:
         y_unit = "pA"
     finite = np.isfinite(data)  # a 1-byte mask, not 8-byte indices: it lives through the plot
     ensure(finite.any(), lambda: unreadable("The trace has no samples"))
+    data[~finite] = np.nan  # an infinite sample is a gap too: no axis can reach it
     # Some datasets (VU) pad short sweeps with NaN: end the time axis at the trace's last sample.
     data = data[: finite.size - int(finite[::-1].argmax())]
     npoints = data.shape[0]
     index, data = _thin(data, MAX_POINTS)
     # np.linspace(0, duration, npoints)[index] bit for bit (as its pixels), without its 8 B a sample
-    duration = npoints / trace.rate
+    duration = _duration(npoints, trace.rate)
     seconds = index * (duration / max(npoints - 1, 1))
-    seconds[-1] = duration if npoints > 1 else 0.0  # linspace ends exactly on its stop
+    seconds[-1] = duration  # linspace ends exactly on its stop
     timestamps = 1000 * seconds
 
-    fig, ax = new_figure(figsize=FIGSIZE)
+    fig, ax = new_figure(spec.dpi, FIGSIZE)
     ax.tick_params(labelsize=FONTSIZE)
     ax.plot(timestamps, data, color="black")
     ax.set_xlabel("ms", fontsize=FONTSIZE)
@@ -194,5 +218,4 @@ def render(content: Source, spec: RenderSpec) -> bytes:
     flat = FLAT if y_unit else 0.0
     ax.yaxis.set_ticks(_ticks(np.nanmin(data), np.nanmax(data), "y", flat))
     ax.set_yticklabels(_labels(ax.get_yticks()))
-    fig.set_layout_engine("tight")
-    return encode(fig, spec.dpi, spec.image_format)
+    return encode(fig, spec.image_format)

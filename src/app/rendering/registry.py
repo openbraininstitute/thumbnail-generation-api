@@ -4,6 +4,7 @@ A new entity type is one module and one line in :data:`RENDERERS`. Model traces 
 """
 
 from collections.abc import Callable, Mapping
+from threading import Thread
 
 from app.domain.preview import EntityRoute, ImageFormat, RenderSpec
 from app.rendering import ephys, ion_channel, morphology, simulation
@@ -29,7 +30,11 @@ RANGED: Mapping[EntityRoute, RangedRender] = {
 
 
 def warm_up() -> None:
-    """Draw one tiny figure at start-up, so the first caller does not pay for the font cache."""
+    """Pay at start-up what the first callers would wait for: the font cache, and Chromium.
+
+    Chromium starts in the background: only the simulations need it.
+    """
     fig, ax = new_figure()
     ax.plot([0, 1], [0, 1])
-    encode(fig, None, ImageFormat.PNG)
+    encode(fig, ImageFormat.PNG)
+    Thread(target=simulation.start_chromium, name="start-chromium", daemon=True).start()
