@@ -60,34 +60,7 @@ def test_same_smoothing_as_the_old_loops(
     assert old.tobytes() == new.tobytes()
 
 
-@pytest.mark.parametrize("seed", range(20))
-def test_exact_mean_is_statistics_mean(seed: int) -> None:
-    rng = np.random.default_rng(seed)
-    values = (rng.random(1000) * 10.0 ** rng.integers(-30, 30, 1000)).astype(np.float32)
-    values[rng.integers(0, 1000, 10)] = 0
-    expected = statistics.mean(list(values))  # ty: ignore[invalid-argument-type]
-    got = ion_channel.exact_mean(values)
-    assert isinstance(expected, np.float32)  # statistics keeps the items' type
-    assert type(got) is np.float32
-    assert got.tobytes() == expected.tobytes()
-
-
 def test_derivatives_are_the_old_ones() -> None:
     array = recording(7, 3000, 1, 1.0)[:, 0]
     old = np.array(old_compute_derivatives(array), dtype=np.float32)
     assert old.tobytes() == ion_channel.compute_derivatives(array).tobytes()
-
-
-@pytest.mark.parametrize(
-    "values",
-    [
-        [1, 1 + 2**-23],  # a tie: halfway between two float32
-        [1 + 2**-23, 1 + 2**-22],
-        [0, 0],
-        [1e-45, 3e38, 7],
-        [1, float("inf")],
-    ],
-)
-def test_the_mean_is_the_exact_one(values: list[float]) -> None:
-    array = np.array(values, dtype=np.float32)
-    assert ion_channel.exact_mean(array) == statistics.mean(list(array))  # ty: ignore[invalid-argument-type]

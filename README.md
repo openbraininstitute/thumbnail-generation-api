@@ -301,9 +301,8 @@ make check
 ```
 
 Lint (ruff), types (ty), tests with coverage. The tests include the golden images (every renderer
-must draw the pixels the old service drew), the `openapi.json` drift check, and doctests. Each
-renderer is also compared with matplotlib's own `Axes` on random files: the same pixels, in a
-fraction of the time (the test fails when that fraction grows).
+must draw the pixels the old service drew), the `openapi.json` drift check, and doctests. The
+neuron is also compared with neurom's own `plot_morph` on random files: the same pixels, in less time.
 
 ```bash
 make smoke

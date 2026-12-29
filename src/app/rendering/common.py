@@ -1,11 +1,17 @@
-"""Shared by renderers: the encoder, the parse boundary."""
+"""Shared by renderers: a thread-safe figure, the encoder, the parse boundary.
+
+Figures use the object API (``Figure`` + Agg), not ``pyplot``, which is not thread-safe.
+"""
 
 import io
 from collections.abc import Callable
 from typing import NoReturn
 
 import matplotlib as mpl
-from matplotlib.image import imsave
+from matplotlib.axes import Axes
+from matplotlib.backends.backend_agg import FigureCanvasAgg
+from matplotlib.figure import Figure
+from matplotlib.layout_engine import TightLayoutEngine
 
 from app.domain.errors import DomainError, ErrorCode
 from app.domain.guards import match_error
@@ -25,17 +31,24 @@ _PIL_KWARGS: dict[ImageFormat, dict[str, object]] = {
 }
 
 
-def image_bytes(pixels: memoryview, dpi: float, image_format: ImageFormat) -> bytes:
-    """Agg's RGBA buffer as image bytes, with the metadata ``savefig`` writes."""
+def new_figure(
+    dpi: int | None = None, figsize: tuple[float, float] | None = None
+) -> tuple[Figure, Axes]:
+    """A standalone figure with one axes, not registered with pyplot (safe on any thread).
+
+    ``dpi=None`` is matplotlib's own resolution.
+    """
+    fig = Figure(figsize=figsize, dpi=dpi)
+    FigureCanvasAgg(fig)  # so savefig can rasterize without pyplot
+    return fig, fig.add_subplot(1, 1, 1)
+
+
+def encode(fig: Figure, image_format: ImageFormat) -> bytes:
+    """The figure as image bytes, its axes as large as their labels allow (tight layout)."""
+    # Here, not with set_layout_engine: savefig then draws the whole figure twice.
+    TightLayoutEngine().execute(fig)
     buffer = io.BytesIO()
-    imsave(
-        buffer,
-        pixels,
-        format=image_format.value,
-        origin="upper",
-        dpi=dpi,
-        pil_kwargs=dict(_PIL_KWARGS[image_format]),
-    )
+    fig.savefig(buffer, format=image_format.value, pil_kwargs=dict(_PIL_KWARGS[image_format]))
     return buffer.getvalue()
 
 
