@@ -5,8 +5,6 @@ same pixels as the old loops (tests/rendering/test_ion_channel.py compares them)
 """
 
 import io
-import statistics
-from fractions import Fraction
 from typing import Any, cast
 
 import h5py
@@ -14,10 +12,10 @@ import numpy as np
 from numpy.typing import NDArray
 from palettable.cartocolors.sequential import TealGrn_7  # ty: ignore[import-not-found]
 
-from app.domain.guards import match_error
+from app.domain.guards import ensure, match_error
 from app.domain.preview import RenderSpec
 from app.logs import get_logger
-from app.rendering.common import encode, new_figure, parsed
+from app.rendering.common import encode, new_figure, parsed, unreadable
 from app.rendering.nwb import read_array
 
 log = get_logger("render.ion_channel")
@@ -33,7 +31,9 @@ def read_activation(content: bytes) -> NDArray[Any]:
         repetition = cast(
             "h5py.Group", h5["acquisition/timeseries/Activation/repetitions/repetition1"]
         )
-        return read_array(repetition, "data", np.float32)
+        data = read_array(repetition, "data", np.float32)
+    ensure(data.ndim == 2, lambda: unreadable("The activation data is not samples x traces"))
+    return data
 
 
 def compute_derivatives(array: NDArray[np.float32]) -> NDArray[np.float32]:
@@ -46,31 +46,6 @@ def compute_derivatives(array: NDArray[np.float32]) -> NDArray[np.float32]:
     step = np.abs(np.diff(array))
     zero = np.zeros(1, dtype=array.dtype)
     return np.maximum(np.concatenate((zero, step)), np.concatenate((step, zero)))
-
-
-def exact_mean(values: NDArray[np.float32]) -> np.float32:
-    """``statistics.mean(list(values))`` for float32, exact, without a Fraction per value.
-
-    Each value is k * 2**e (integer k < 2**24); the k are summed per exponent in float64 (exact
-    under 2**29 values), then joined as one exact integer.
-
-    Examples:
-        >>> import statistics
-        >>> values = np.array([0.1, 3e-8, 2.5, 7e5], dtype=np.float32)
-        >>> bool(exact_mean(values) == statistics.mean(list(values)))
-        True
-    """
-    if not np.isfinite(values).all() or values.size >= 2**29:
-        # Rare case: the plain statistics path.
-        return np.float32(statistics.mean(list(values)))  # ty: ignore[invalid-argument-type]
-    mantissa, exponent = np.frexp(values)
-    k = np.ldexp(mantissa, 24)  # whole numbers, |k| < 2**24 (float32 has a 24-bit significand)
-    exponent = exponent.astype(np.int64) - 24
-    lowest = int(exponent.min())
-    sums = np.bincount(exponent - lowest, weights=k.astype(np.float64))
-    total = sum(int(part) << shift for shift, part in enumerate(sums) if part)
-    exact = Fraction(total) * Fraction(2) ** lowest
-    return np.float32(exact / len(values))  # as statistics._convert(value, float32)
 
 
 def remove_suspicious_indexes(array: NDArray[Any], indexes: list[int]) -> NDArray[Any]:
@@ -89,7 +64,8 @@ def remove_artifacts(data: NDArray[Any], index: int) -> NDArray[Any]:
     try:
         for _ in range(PASSES):
             derivatives = compute_derivatives(array)
-            threshold = exact_mean(derivatives) * SUSPICION
+            # float64: a float32 sum would round.
+            threshold = np.float32(derivatives.mean(dtype=np.float64)) * SUSPICION
             suspicious = np.flatnonzero(derivatives > threshold).tolist()
             if not suspicious:
                 return array
@@ -115,14 +91,10 @@ def render(content: bytes, spec: RenderSpec) -> bytes:
     colormap = TealGrn_7.mpl_colormap
     npoints, nb_traces = data.shape[0], data.shape[1]
     x = np.arange(npoints)
-    fig, ax = new_figure(figsize=FIGSIZE)
+    fig, ax = new_figure(spec.dpi, FIGSIZE)
     for trace in range(nb_traces):
         # max(…, 1): a single trace gets colour 0 instead of dividing by zero.
         color = colormap(trace / max(nb_traces - 1, 1))
         ax.plot(x, remove_artifacts(data, trace), color=color, linewidth=0.5)
-    ax.set_xticks([])
-    ax.set_yticks([])
-    for side in ("top", "right", "bottom", "left"):
-        ax.spines[side].set_visible(False)
-    fig.set_layout_engine("tight")
-    return encode(fig, spec.dpi, spec.image_format)
+    ax.set_axis_off()
+    return encode(fig, spec.image_format)

@@ -265,6 +265,7 @@ curl -i "http://127.0.0.1:8003/core/cell-morphology/preview?entity_id=$ENTITY_ID
   not count the worker process each app process starts at its first electrical cell recording over
   that limit, and keeps until it stops: 110-126 MiB, 416 MiB at the peak of the longest sweep
   accepted (measured in the image). Two of them fit in the half of the task not given to files.
+  Nor does it count the Chromium each app process starts with (simulations): about 170 MiB.
 - **A new setting:** add it to `settings.py`, `.env.example` (a test checks the two match) and the
   infra `container.tf`.
 
@@ -300,7 +301,8 @@ make check
 ```
 
 Lint (ruff), types (ty), tests with coverage. The tests include the golden images (every renderer
-must draw the pixels the old service drew), the `openapi.json` drift check, and doctests.
+must draw the pixels the old service drew), the `openapi.json` drift check, and doctests. The
+neuron is also compared with neurom's own `plot_morph` on random files: the same pixels, in less time.
 
 ```bash
 make smoke
@@ -308,6 +310,10 @@ make smoke
 
 ```bash
 make e2e
+```
+
+```bash
+make speed
 ```
 
 ```bash
@@ -344,6 +350,11 @@ has 4 GiB, see Deploy), and loads it like the web
 app's grids: 50, then 100, then 200 thumbnails at the same moment for morphologies, ephys, ion
 channel recordings and model traces, from an empty cache and then again from the cache. Run them
 one after the other, never together: they use staging entitycore. Results: `reports/`.
+
+`make speed` runs this checkout's image and `BASE`'s (default `origin/main`) side by side, at the
+size of the ECS task, on every path a caller waits for: cold start, misses, hits, bursts. It prints
+p50 and p99, and fails when a median got over 10% slower for sure. Not in CI: it takes 2 minutes and
+a quiet machine.
 
 `make smoke` draws every golden case inside the Docker image. `make e2e` runs the image against a
 fake entitycore and checks these over HTTP:

@@ -60,18 +60,6 @@ def test_same_smoothing_as_the_old_loops(
     assert old.tobytes() == new.tobytes()
 
 
-@pytest.mark.parametrize("seed", range(20))
-def test_exact_mean_is_statistics_mean(seed: int) -> None:
-    rng = np.random.default_rng(seed)
-    values = (rng.random(1000) * 10.0 ** rng.integers(-30, 30, 1000)).astype(np.float32)
-    values[rng.integers(0, 1000, 10)] = 0
-    expected = statistics.mean(list(values))  # ty: ignore[invalid-argument-type]
-    got = ion_channel.exact_mean(values)
-    assert isinstance(expected, np.float32)  # statistics keeps the items' type
-    assert type(got) is np.float32
-    assert got.tobytes() == expected.tobytes()
-
-
 def test_derivatives_are_the_old_ones() -> None:
     array = recording(7, 3000, 1, 1.0)[:, 0]
     old = np.array(old_compute_derivatives(array), dtype=np.float32)

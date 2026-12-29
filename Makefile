@@ -7,12 +7,13 @@ CACHE_UI_PORT ?= 7890
 IMAGE ?= thumbnail-generation-api:local
 OLD_IMAGE ?= thumbnail-generation-api:old
 OLD_COMMIT ?= 5fd0a51  # the last commit before the re-architecture
+BASE ?= origin/main
 ENV_FLAG := $(if $(wildcard .env),--env-file .env)
 OPEN := $(if $(filter Darwin,$(shell uname -s)),open,xdg-open)  # the default browser
 export IMAGE API_PORT CACHE_UI_PORT
 
 .PHONY: help install lint format typecheck test check openapi audit dev build smoke e2e up down \
-	logs cache-ls cache-clear open-api open-cache old-image parity bench stress-test-old \
+	logs cache-ls cache-clear open-api open-cache old-image parity bench speed stress-test-old \
 	stress-test-new stress-report watch dashboard-clear reset
 
 help:  ## Show this help
@@ -67,6 +68,10 @@ parity: build  ## [local scripts/] Old vs new: same answers and pixels
 bench: build  ## [local scripts/] Old vs new: latency and memory
 	@docker image inspect $(OLD_IMAGE) >/dev/null 2>&1 || $(MAKE) --no-print-directory old-image
 	cd scripts && uv run python bench.py $(OLD_IMAGE) $(IMAGE)
+
+speed: build  ## Fails when a path got slower than in BASE (default origin/main)
+	git archive $(BASE) | docker build -q -t $(IMAGE)-base -
+	uv run python tests/image/bench.py $(IMAGE)-base $(IMAGE)
 
 stress-test-old: old-image  ## [local scripts/] Stress test the old image against staging
 	uv run python scripts/stress.py run old $(OLD_IMAGE)

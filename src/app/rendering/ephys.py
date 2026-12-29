@@ -173,6 +173,7 @@ def render(content: Source, spec: RenderSpec) -> bytes:
         y_unit = "pA"
     finite = np.isfinite(data)  # a 1-byte mask, not 8-byte indices: it lives through the plot
     ensure(finite.any(), lambda: unreadable("The trace has no samples"))
+    data[~finite] = np.nan  # an infinite sample is a gap too: no axis can reach it
     # Some datasets (VU) pad short sweeps with NaN: end the time axis at the trace's last sample.
     data = data[: finite.size - int(finite[::-1].argmax())]
     npoints = data.shape[0]
@@ -183,7 +184,7 @@ def render(content: Source, spec: RenderSpec) -> bytes:
     seconds[-1] = duration if npoints > 1 else 0.0  # linspace ends exactly on its stop
     timestamps = 1000 * seconds
 
-    fig, ax = new_figure(figsize=FIGSIZE)
+    fig, ax = new_figure(spec.dpi, FIGSIZE)
     ax.tick_params(labelsize=FONTSIZE)
     ax.plot(timestamps, data, color="black")
     ax.set_xlabel("ms", fontsize=FONTSIZE)
@@ -194,5 +195,4 @@ def render(content: Source, spec: RenderSpec) -> bytes:
     flat = FLAT if y_unit else 0.0
     ax.yaxis.set_ticks(_ticks(np.nanmin(data), np.nanmax(data), "y", flat))
     ax.set_yticklabels(_labels(ax.get_yticks()))
-    fig.set_layout_engine("tight")
-    return encode(fig, spec.dpi, spec.image_format)
+    return encode(fig, spec.image_format)
